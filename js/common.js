@@ -49,7 +49,7 @@ export function norm(s) {
     .normalize("NFD").replace(/[̀-ͯ]/g, "")
     .trim()
     .replace(/&/g, " and ")
-    .replace(/^the\s+/, "")
+    .replace(/^(the|a|an)\s+/, "")
     .replace(/[^a-z0-9+#]/g, "");
 }
 export const slug = s => norm(s).replace(/[+#]/g, "") || "x";
@@ -82,17 +82,33 @@ export async function buildMatcher(answers, salt) {
 }
 
 // Returns the answer number, or -1 if it is not on the list.
+// Forgiving on purpose: ignores capitals, accents, spaces, "the/a/an", singular vs plural,
+// one wrong letter in words of 5+ letters and two in words of 8+ letters.
 export async function matchAnswer(q, salt, text) {
   const n = norm(text);
   if (!n) return -1;
-  const h = await sha(salt + n);
-  if (q.e[h] !== undefined) return q.e[h];
+  const H = {}; const h = async x => H[x] ??= await sha(salt + x);
+  const forms = [n];
+  if (n.length > 3 && !/^[0-9]+$/.test(n)) {
+    if (n.endsWith("es")) forms.push(n.slice(0, -2));
+    if (n.endsWith("s")) forms.push(n.slice(0, -1)); else forms.push(n + "s");
+  }
+  for (const v of forms) { const k = await h(v); if (q.e[k] !== undefined) return q.e[k]; }
   if (!fuzzyOk(n)) return -1;
-  if (q.f[h] !== undefined) return q.f[h];
-  for (const d of deletions(n)) {
-    const hd = await sha(salt + d);
-    if (q.e[hd] !== undefined && d.length >= 4) return q.e[hd];
-    if (q.f[hd] !== undefined) return q.f[hd];
+  for (const v of forms) {
+    const k = await h(v);
+    if (q.f[k] !== undefined) return q.f[k];
+    for (const d of deletions(v)) {
+      const hd = await h(d);
+      if (q.e[hd] !== undefined && d.length >= 4) return q.e[hd];
+      if (q.f[hd] !== undefined) return q.f[hd];
+    }
+  }
+  if (n.length >= 8) {
+    for (const d of deletions(n)) for (const d2 of deletions(d)) {
+      const k = await h(d2);
+      if (q.f[k] !== undefined) return q.f[k];
+    }
   }
   return -1;
 }

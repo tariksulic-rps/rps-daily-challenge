@@ -134,7 +134,7 @@ function confirmWho(cls, name) {
 // ---------------------------------------------------------------- questions
 function resume(s) {
   // Reloading in the middle of a question counts as running out of time on it.
-  if (s.inQ === s.qi && !s.answers[s.qi]) return submit(s, "", SECONDS_PER_QUESTION);
+  if (s.inQ === s.qi && !s.answers[s.qi]) return submit(s, "", SECONDS_PER_QUESTION, -1);
   question(s);
 }
 
@@ -147,40 +147,63 @@ function question(s) {
     <div class="muted">Question ${qi + 1} of ${QUESTIONS_PER_DAY} · ${esc(day.subject)}</div>
     <div class="qtext">${esc(q.q)}</div>
     <input class="field" id="ans" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" placeholder="Type a rare answer" maxlength="60">
+    <div class="tryagain" id="msg" hidden></div>
     <button class="btn" id="send">Lock in answer</button>`, { small: true, climb: qi / QUESTIONS_PER_DAY });
   const start = performance.now(), total = SECONDS_PER_QUESTION * 1000;
   const $tm = document.getElementById("tm"), $bar = document.getElementById("bar"), $ans = document.getElementById("ans");
-  let sent = false;
-  const go = () => { if (sent) return; sent = true; submit(s, $ans.value, Math.round((performance.now() - start) / 100) / 10); };
+  const $msg = document.getElementById("msg"), $send = document.getElementById("send");
+  const tries = [];
+  let done = false, busy = false;
+  const secs = () => Math.round((performance.now() - start) / 100) / 10;
+  const finish = (text, ci) => { if (done) return; done = true; submit(s, text, secs(), ci, tries); };
+  // Wrong answers can be changed until the timer runs out; only a valid answer (or time up) locks in.
+  const attempt = async () => {
+    if (done || busy) return;
+    const text = $ans.value.trim();
+    if (!text) return $ans.focus();
+    busy = true; $send.disabled = true;
+    const ci = await matchAnswer(q, day.salt, text);
+    busy = false; $send.disabled = false;
+    if (done) return;
+    if (ci >= 0) return finish(text, ci);
+    if (tries.length < 8) tries.push(text.slice(0, 40));
+    $msg.hidden = false;
+    $msg.textContent = `"${text}" isn't on our map. Try another answer!`;
+    $ans.select(); $ans.focus();
+  };
   const loop = () => {
     const left = Math.max(0, total - (performance.now() - start));
     $tm.textContent = Math.ceil(left / 1000);
     $tm.classList.toggle("low", left < 5000);
     $bar.style.transform = `scaleX(${left / total})`;
-    if (left <= 0) return go();
+    if (left <= 0) {
+      const text = $ans.value.trim();
+      if (!text) return finish("", -1);
+      return matchAnswer(q, day.salt, text).then(ci => { if (ci < 0 && text !== tries[tries.length - 1] && tries.length < 8) tries.push(text.slice(0, 40)); finish(text, ci); });
+    }
     timers.push(requestAnimationFrame(loop));
   };
   loop();
-  document.getElementById("send").onclick = go;
-  $ans.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
+  $send.onclick = attempt;
+  $ans.addEventListener("keydown", e => { if (e.key === "Enter") attempt(); });
+  $ans.addEventListener("input", () => { $msg.hidden = true; });
   $ans.focus();
 }
 
-async function submit(s, text, secs) {
-  const qi = s.qi, q = day.questions[qi];
+async function submit(s, text, secs, ci = -1, tries = []) {
+  const qi = s.qi;
   clearTimers();
-  const btn = document.getElementById("send"); if (btn) { btn.disabled = true; btn.textContent = "Checking…"; }
-  const ci = text.trim() ? await matchAnswer(q, day.salt, text) : -1;
-  const ans = { t: text.trim().slice(0, 60), ci, s: secs };
+  const ans = { t: text.slice(0, 60), ci, s: secs };
+  if (tries.length) ans.x = tries.filter(t => t !== ans.t);
   s.answers[qi] = ans; s.qi = qi + 1; s.done = s.qi >= QUESTIONS_PER_DAY; s.inQ = -1;
   saveLocal(s);
-  for (let tries = 0; tries < 3; tries++) {
+  show(`<div class="flash ${ci >= 0 ? "ok" : "no"}">${ci >= 0 ? "On the trail ✓" : "Time's up"}</div>
+    <p class="muted" style="text-align:center">${ci >= 0 ? "That answer counts. Its height is revealed at lunch." : "No answer on our map this time – no metres for this one."}</p>`, { small: true, climb: s.qi / QUESTIONS_PER_DAY });
+  for (let tries2 = 0; tries2 < 3; tries2++) {
     try { await api.saveAnswer(s.id, date, qi, ans, s.answers, s.done); break; }
-    catch (e) { console.error(e); await new Promise(r => setTimeout(r, 800 * (tries + 1))); }
+    catch (e) { console.error(e); await new Promise(r => setTimeout(r, 800 * (tries2 + 1))); }
   }
-  show(`<div class="flash ${ci >= 0 ? "ok" : "no"}">${ci >= 0 ? "On the trail ✓" : text.trim() ? "Not on our map ✗" : "Time's up"}</div>
-    <p class="muted" style="text-align:center">${ci >= 0 ? "That answer counts. Its height is revealed at lunch." : "That answer gets no metres."}</p>`, { small: true, climb: s.qi / QUESTIONS_PER_DAY });
-  timers.push(setTimeout(() => s.done ? waiting(s) : question(s), 1300));
+  timers.push(setTimeout(() => s.done ? waiting(s) : question(s), 1100));
 }
 
 // ---------------------------------------------------------------- after

@@ -110,6 +110,15 @@ function firebaseBackend() {
       await b.commit();
     },
     async countsExist(date) { return !!(await get("counts", date)); },
+    // admin: replace one day's questions/answer lists, fix players' answers and recount
+    async saveAnswerLists(date, questions, key, plays, counts) {
+      const b = F.writeBatch(db);
+      b.update(d("days", date), { questions });
+      b.set(d("keys", date), key, { merge: true });
+      for (const p of plays) b.update(d("plays", p.id), { answers: p.answers });
+      if (counts) b.update(d("counts", date), { n: counts.n, c: counts.c });
+      await b.commit();
+    },
     async updateTimes(date, openAt, revealAt) {
       const T = F.Timestamp.fromMillis, b = F.writeBatch(db);
       b.update(d("days", date), { openAt: T(openAt), revealAt: T(revealAt) });
@@ -216,6 +225,14 @@ function mockBackend() {
       save(db);
     },
     async countsExist(date) { return !!col(load(), "counts")[date]; },
+    async saveAnswerLists(date, questions, key, plays, counts) {
+      const db = load();
+      col(db, "days")[date].questions = questions;
+      Object.assign(col(db, "keys")[date], key);
+      for (const p of plays) col(db, "plays")[p.id].answers = p.answers;
+      if (counts) Object.assign(col(db, "counts")[date], { n: counts.n, c: counts.c });
+      save(db);
+    },
     async updateTimes(date, openAt, revealAt) {
       const db = load(); Object.assign(col(db, "days")[date], { openAt, revealAt });
       col(db, "counts")[date].revealAt = revealAt; save(db);

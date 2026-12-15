@@ -90,7 +90,7 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(['date', 'cls', 'name', 'uid', 'answers', 'done', 'at'])
         && isOpen(request.resource.data.date)
         && existsAfter(/databases/$(database)/documents/locks/$(id));
-      allow update: if signedIn()
+      allow update: if isAdmin() || signedIn()
         && resource.data.uid == request.auth.uid
         && resource.data.done == false
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['answers', 'done'])

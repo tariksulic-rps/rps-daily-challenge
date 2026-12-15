@@ -1,5 +1,5 @@
 import { CLASSES, ROSTER_FILE_FIRST_NUMBER, QUESTIONS_PER_DAY, DEFAULT_TIMES } from "./config.js";
-import { now, dateStr, at, esc, buildMatcher, niceDate, scorePlay, fmtM } from "./common.js";
+import { now, dateStr, at, esc, norm, buildMatcher, matchAnswer, niceDate, scorePlay, fmtM } from "./common.js";
 import { api, MOCK } from "./backend.js";
 
 const $app = document.getElementById("app");
@@ -46,38 +46,182 @@ async function dashboard() {
       <a class="sbtn light" href="tv.html${MOCK ? "?mock=1" : ""}" target="_blank">TV page</a>
       <button class="sbtn light" id="out">Sign out</button>`) + `
     <section class="card" id="today"></section>
+    <section class="card" id="test"></section>
     <section class="card" id="days"></section>
     <section class="card" id="rosters"></section>
     <section class="card" id="settings"></section>
     <section class="card" id="admins"></section>`;
   document.getElementById("out").onclick = async () => { await api.signOut(); location.reload(); };
-  todayCard(); daysCard(); rostersCard(); settingsCard(); adminsCard();
+  dayCard(today); testCard(); daysCard(); rostersCard(); settingsCard(); adminsCard();
 }
 
-async function todayCard() {
+// ---------------------------------------------------------------- one day (today or history)
+let viewDate = today;
+const canonOf = line => line.split("|")[0].trim();
+
+async function dayCard(date = viewDate) {
+  viewDate = date;
   const el = document.getElementById("today");
-  el.innerHTML = `<h2>Today · ${niceDate(today)}</h2><p class="muted">Loading…</p>`;
-  const [day, plays, counts, key] = await Promise.all([api.getDay(today), api.listPlays(today).catch(() => []), api.getCounts(today), api.getKey(today)]);
-  if (!day) { el.innerHTML = `<h2>Today · ${niceDate(today)}</h2><p>No questions for today.</p>`; return; }
+  el.innerHTML = `<h2>Results and answers</h2><p class="muted">Loading…</p>`;
+  const days = (await api.listDays()).sort((a, b) => b.date.localeCompare(a.date));
+  const [day, plays, counts, key] = await Promise.all([api.getDay(date), api.listPlays(date).catch(() => []), api.getCounts(date), api.getKey(date)]);
+  const pick = `<label>Day <select id="dsel">${days.map(d => `<option value="${d.date}" ${d.date === date ? "selected" : ""}>${esc(niceDate(d.date))} · ${esc(d.subject)}${d.date === today ? " (today)" : ""}</option>`).join("")}
+      ${days.some(d => d.date === date) ? "" : `<option selected value="${date}">${esc(niceDate(date))} (today)</option>`}</select></label>`;
+  if (!day) {
+    el.innerHTML = `<h2>Results and answers</h2><div class="row">${pick}</div><p>No climb on this day.</p>`;
+    document.getElementById("dsel").onchange = e => dayCard(e.target.value);
+    return;
+  }
+  const full = lists(day, key);
   const revealed = now() >= day.revealAt;
-  plays.sort((a, b) => a.cls.localeCompare(b.cls) || a.name.localeCompare(b.name));
-  el.innerHTML = `<h2>Today · ${niceDate(today)} · ${esc(day.subject)}</h2>
-    <p>${plays.length} climbers. ${revealed ? "Results are showing." : "Answers close at " + esc(settings.revealTime) + "."}</p>
-    <div class="row"><button class="sbtn light" id="rf">Refresh</button></div>
+  const scored = plays.map(p => ({ ...p, sc: counts ? scorePlay(p, counts) : null }));
+  scored.sort((a, b) => (b.sc?.total || 0) - (a.sc?.total || 0) || a.cls.localeCompare(b.cls));
+  const byClass = {};
+  scored.forEach(p => { (byClass[p.cls] ||= []).push(p.sc?.metres || 0); });
+  const ranking = Object.entries(byClass).map(([c, m]) => [c, Math.round(m.reduce((a, b) => a + b, 0) / m.length), m.length]).sort((a, b) => b[1] - a[1]);
+
+  el.innerHTML = `<h2>Results and answers</h2>
+    <div class="row">${pick}<button class="sbtn light" id="rf">Refresh</button>
+      <button class="sbtn light" id="edit">Edit questions and accepted answers</button></div>
+    <p><strong>${esc(day.subject)}</strong>${day.test ? " <span class='pill'>test round</span>" : ""} · ${plays.length} climbers ·
+      ${revealed ? "results are out" : "answers close at " + new Date(day.revealAt).toTimeString().slice(0, 5)}</p>
+    ${ranking.length ? `<p>Class ranking: ${ranking.map(([c, m, n], i) => `<span class="pill">${i + 1}. ${esc(c)} ${fmtM(m)} (${n})</span>`).join(" ")}</p>` : ""}
+    <div id="rej"></div>
+    <details ${plays.length ? "" : "open"}><summary>All climbers (${plays.length})</summary>
     <div class="scroll"><table><thead><tr><th>Class</th><th>Name</th>${day.questions.map((q, i) => `<th>Q${i + 1}</th>`).join("")}<th>Height</th><th></th></tr></thead><tbody>
-    ${plays.map((p, i) => {
-      const s = counts ? scorePlay(p, counts) : null;
-      return `<tr><td>${esc(p.cls)}</td><td>${esc(p.name)}${p.done ? "" : " <span class='pill'>not finished</span>"}</td>
-      ${day.questions.map((q, qi) => { const a = p.answers?.[qi]; return `<td>${a ? (a.ci >= 0 ? "✓ " : "✗ ") + esc(a.t || "–") : ""}</td>`; }).join("")}
-      <td>${s ? fmtM(s.metres) : ""}</td><td><button class="sbtn light" data-r="${i}">Let play again</button></td></tr>`;
-    }).join("")}</tbody></table></div>
-    <details><summary>Questions and answer lists for today</summary>${day.questions.map((q, qi) => `<p><strong>${esc(q.q)}</strong><br><span class="log">${esc((key?.answers?.[qi] || []).join(", "))}</span></p>`).join("")}</details>`;
-  document.getElementById("rf").onclick = todayCard;
-  el.querySelectorAll("[data-r]").forEach(b => b.onclick = async () => {
-    const p = plays[b.dataset.r];
+    ${scored.map((p, i) => `<tr><td>${esc(p.cls)}</td><td>${esc(p.name)}${p.done ? "" : " <span class='pill'>not finished</span>"}</td>
+      ${day.questions.map((q, qi) => { const a = p.answers?.[qi]; return `<td>${a ? (a.ci >= 0 ? "✓ " : "✗ ") + esc(a.t || "–") + (a.x?.length ? `<br><span class="log">tried: ${esc(a.x.join(", "))}</span>` : "") : ""}</td>`; }).join("")}
+      <td>${p.sc ? fmtM(p.sc.metres) : ""}</td><td><button class="sbtn light" data-r="${i}">Let play again</button></td></tr>`).join("")}
+    </tbody></table></div></details>`;
+  document.getElementById("dsel").onchange = e => dayCard(e.target.value);
+  document.getElementById("rf").onclick = () => dayCard(date);
+  document.getElementById("edit").onclick = () => editor(date, day, full);
+  el.querySelectorAll("[data-r]").forEach(b => b.onclick = () => {
+    const p = scored[b.dataset.r];
     b.textContent = "Click again to confirm"; b.classList.add("coral");
-    b.onclick = async () => { b.disabled = true; await api.resetPlay(p); todayCard(); };
+    b.onclick = async () => { b.disabled = true; await api.resetPlay(p); dayCard(date); };
   });
+  rejected(date, day, full, plays);
+}
+
+// the full answer lines (with other spellings) for each question
+function lists(day, key) {
+  return day.questions.map((q, qi) => (key?.full?.[qi] || key?.answers?.[qi] || []).slice());
+}
+
+// Answers students typed that were not accepted, so you can accept them with one click.
+function rejected(date, day, full, plays) {
+  const box = document.getElementById("rej");
+  const groups = day.questions.map(() => new Map());
+  plays.forEach(p => (p.answers || []).forEach((a, qi) => {
+    if (!a) return;
+    const seen = new Set();
+    [...(a.ci < 0 && a.t ? [a.t] : []), ...(a.x || [])].forEach(t => {
+      const n = norm(t); if (!n || seen.has(n)) return; seen.add(n);
+      const g = groups[qi].get(n) || { text: t, who: 0 }; g.who++; groups[qi].set(n, g);
+    });
+  }));
+  const total = groups.reduce((a, g) => a + g.size, 0);
+  if (!total) { box.innerHTML = plays.length ? `<p class="muted">No rejected answers on this day.</p>` : ""; return; }
+  box.innerHTML = `<h3>Answers that were not accepted (${total})</h3>
+    <p class="muted">Accept one and every player who typed it gets the points, also after the results are out.</p>
+    ${groups.map((g, qi) => g.size ? `<p><strong>Q${qi + 1}. ${esc(day.questions[qi].q)}</strong></p>
+      <div class="scroll"><table><tbody>${[...g.values()].sort((a, b) => b.who - a.who).map((r, i) => `<tr>
+        <td>${esc(r.text)}</td><td>${r.who} ${r.who === 1 ? "player" : "players"}</td>
+        <td><select data-q="${qi}" data-i="${i}"><option value="-1">as a new answer</option>${full[qi].map((l, li) => `<option value="${li}">as a spelling of: ${esc(canonOf(l))}</option>`).join("")}</select></td>
+        <td><button class="sbtn" data-acc="${qi}|${i}">Accept</button></td></tr>`).join("")}</tbody></table></div>` : "").join("")}`;
+  box.querySelectorAll("[data-acc]").forEach(b => b.onclick = async () => {
+    const [qi, i] = b.dataset.acc.split("|").map(Number);
+    const row = [...groups[qi].values()].sort((a, b) => b.who - a.who)[i];
+    const target = Number(box.querySelector(`select[data-q="${qi}"][data-i="${i}"]`).value);
+    const nl = full.map(x => x.slice());
+    if (target < 0) nl[qi].push(row.text.trim()); else nl[qi][target] += "|" + row.text.trim();
+    b.disabled = true; b.textContent = "Saving…";
+    await applyLists(date, day, day.questions.map(q => q.q), nl);
+    dayCard(date);
+  });
+}
+
+function editor(date, day, full) {
+  const el = document.getElementById("today");
+  el.innerHTML = `<h2>Edit ${esc(niceDate(date))} · ${esc(day.subject)}</h2>
+    <p class="muted">One accepted answer per line. Put other spellings on the same line after <code>|</code>, for example <code>JavaScript|JS</code>. The first spelling is the one shown on the TV.
+    Capitals, accents, spaces, "the", plurals and small typos are already forgiven.</p>
+    ${day.questions.map((q, qi) => `<label>Question ${qi + 1}<input type="text" data-qt="${qi}" value="${esc(q.q)}"></label>
+      <label>Accepted answers (${full[qi].length})<textarea data-qa="${qi}" rows="8" style="width:100%;font:15px/1.4 monospace">${esc(full[qi].join("\n"))}</textarea></label>`).join("")}
+    <div class="row"><button class="sbtn coral" id="esave">Save</button><button class="sbtn light" id="ecancel">Cancel</button></div><p class="log" id="elog"></p>`;
+  document.getElementById("ecancel").onclick = () => dayCard(date);
+  document.getElementById("esave").onclick = async e => {
+    e.target.disabled = true; document.getElementById("elog").textContent = "Saving and re-checking every player's answers…";
+    const texts = day.questions.map((q, qi) => el.querySelector(`[data-qt="${qi}"]`).value.trim() || q.q);
+    const nl = day.questions.map((q, qi) => el.querySelector(`[data-qa="${qi}"]`).value.split("\n").map(x => x.trim()).filter(Boolean));
+    await applyLists(date, day, texts, nl);
+    dayCard(date);
+  };
+}
+
+// Save new answer lists, re-check every player's answers (including their rejected tries) and recount rarity.
+async function applyLists(date, day, texts, full) {
+  const questions = [];
+  for (let qi = 0; qi < full.length; qi++) questions.push({ q: texts[qi], ...(await buildMatcher(full[qi], day.salt)) });
+  const key = { answers: Object.fromEntries(full.map((l, i) => [i, l.map(canonOf)])), full: Object.fromEntries(full.map((l, i) => [i, l])) };
+  const plays = await api.listPlays(date).catch(() => []);
+  const changed = [], n = {}, c = {};
+  for (const p of plays) {
+    let dirty = false;
+    const answers = [];
+    for (let qi = 0; qi < (p.answers || []).length; qi++) {
+      const a = p.answers[qi];
+      if (!a) { answers.push(a); continue; }
+      let best = { ...a, ci: -1 };
+      for (const t of [a.t, ...(a.x || [])].filter(Boolean)) {
+        const ci = await matchAnswer(questions[qi], day.salt, t);
+        if (ci >= 0) { best = { ...a, t, ci }; break; }
+      }
+      if (best.ci !== a.ci || best.t !== a.t) dirty = true;
+      answers.push(best);
+      n[qi] = (n[qi] || 0) + 1;
+      if (best.ci >= 0) { c[qi] ||= {}; c[qi][best.ci] = (c[qi][best.ci] || 0) + 1; }
+    }
+    if (dirty) changed.push({ id: p.id, answers });
+  }
+  await api.saveAnswerLists(date, questions, key, changed, plays.length ? { n, c } : null);
+}
+
+// ---------------------------------------------------------------- test round
+async function testCard() {
+  const el = document.getElementById("test");
+  const day = await api.getDay(today);
+  if (day && !day.test) {
+    el.innerHTML = `<h2>Test round</h2><p>Today already has a real climb (${esc(day.subject)}), so a test round can't run today. Use the practice version instead: it works only in your own browser and doesn't touch real data.</p>
+      <div class="row"><a class="sbtn light" href="admin.html?mock=1" target="_blank">Open practice admin</a></div>`;
+    return;
+  }
+  if (day?.test) {
+    el.innerHTML = `<h2>Test round</h2><p>A test round is running: <strong>${esc(day.subject)}</strong>, results at ${new Date(day.revealAt).toTimeString().slice(0, 5)}. Play it on any phone with the normal link or QR code.</p>
+      <div class="row"><button class="sbtn coral" id="tend">End the test and delete its answers</button></div>`;
+    document.getElementById("tend").onclick = async e => {
+      e.target.disabled = true;
+      for (const p of await api.listPlays(today)) await api.resetPlay(p);
+      await api.deleteDay(today); testCard(); dayCard(today); daysCard();
+    };
+    return;
+  }
+  const days = (await api.listDays()).filter(d => !d.test).sort((a, b) => a.date.localeCompare(b.date));
+  el.innerHTML = `<h2>Test round</h2>
+    <p>Try the whole game for real (phones, TV and results) on a day without a climb. It uses the questions of the day you choose, and you can delete it afterwards.</p>
+    <div class="row"><label>Questions from<select id="tsrc">${days.map(d => `<option value="${d.date}">${esc(niceDate(d.date))} · ${esc(d.subject)}</option>`).join("")}</select></label>
+      <label>Results after<select id="tmin">${[2, 3, 5, 10, 15, 30].map(m => `<option ${m === 5 ? "selected" : ""} value="${m}">${m} minutes</option>`).join("")}</select></label>
+      <button class="sbtn coral" id="tgo">Start test round now</button></div>`;
+  document.getElementById("tgo").onclick = async e => {
+    e.target.disabled = true;
+    const src = document.getElementById("tsrc").value, mins = Number(document.getElementById("tmin").value);
+    const [sd, sk] = await Promise.all([api.getDay(src), api.getKey(src)]);
+    const t = now();
+    await api.importDay(today, { subject: "Test · " + sd.subject, salt: sd.salt, questions: sd.questions, openAt: t - 60000, revealAt: t + mins * 60000, test: true },
+      { answers: sk.answers, full: sk.full || sk.answers }, false);
+    testCard(); dayCard(today);
+  };
 }
 
 // ---------------------------------------------------------------- questions
@@ -116,14 +260,14 @@ async function daysCard(msg = "") {
         const salt = randSalt();
         const questions = [];
         for (const q of d.questions) questions.push({ q: q.q, ...(await buildMatcher(q.answers, salt)) });
-        const key = { answers: Object.fromEntries(d.questions.map((q, i) => [i, q.answers.map(a => a.split("|")[0].trim())])) };
+        const key = { answers: Object.fromEntries(d.questions.map((q, i) => [i, q.answers.map(a => a.split("|")[0].trim())])), full: Object.fromEntries(d.questions.map((q, i) => [i, q.answers])) };
         const day = { subject: d.subject, salt, questions, openAt: at(date, settings.openTime), revealAt: at(date, settings.revealTime) };
         const keep = await api.countsExist(date);
         await api.importDay(date, day, key, keep);
         log.textContent += keep ? "saved (kept answers already given)\n" : "saved\n";
       }
       log.textContent += "Done.";
-      daysCard(log.textContent); todayCard();
+      daysCard(log.textContent); dayCard(viewDate);
     };
   };
 }
