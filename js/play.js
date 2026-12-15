@@ -1,5 +1,5 @@
 import { CLASSES, STAFF, SECONDS_PER_QUESTION, QUESTIONS_PER_DAY, TIERS, TOP_METRES } from "./config.js";
-import { now, dateStr, hhmm, countdown, esc, matchAnswer, scorePlay, landmark, fmtM, mountainsSVG, tierIcon } from "./common.js";
+import { now, dateStr, hhmm, norm, countdown, esc, matchAnswer, scorePlay, landmark, fmtM, mountainsSVG, tierIcon } from "./common.js";
 import { api } from "./backend.js";
 
 const $screen = document.getElementById("screen");
@@ -192,7 +192,7 @@ function answerList(s, scored, key) {
     const t = r.tier, canon = a && a.ci >= 0 && key?.answers?.[qi]?.[a.ci];
     const why = t.id === "miss" ? (a?.t ? "Not on the answer list" : "No answer")
       : t.id === "eagle" ? "Nobody else thought of it!" : `${r.count} climbers gave this answer`;
-    return `<li class="t-${t.id}"><span class="q">${esc(q.q)}</span><span class="a">${shown}${canon && canon.toLowerCase() !== a.t.toLowerCase() ? ` <span class="muted">(${esc(canon)})</span>` : ""}</span>
+    return `<li class="t-${t.id}"><span class="q">${esc(q.q)}</span><span class="a">${shown}${canon && norm(canon) !== norm(a.t) ? ` <span class="muted">(${esc(canon)})</span>` : ""}</span>
       <span class="pts">+${t.points}</span><span class="why"><span class="badge">${tierIcon(t.id)} ${t.name}</span> · ${why}</span></li>`;
   }).join("")}</ul>`;
 }
