@@ -141,7 +141,7 @@ async function rostersCard() {
     for (const f of e.target.files) {
       const m = f.name.match(/report_(\d+)/i);
       const guess = m ? CLASSES[Number(m[1]) - ROSTER_FILE_FIRST_NUMBER] : CLASSES.find(c => f.name.toUpperCase().includes(c));
-      const wb = window.XLSX.read(await f.arrayBuffer());
+      const wb = /\.csv$/i.test(f.name) ? window.XLSX.read(await f.text(), { type: "string" }) : window.XLSX.read(await f.arrayBuffer());
       const rows = window.XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1 });
       const hdr = (rows[0] || []).map(x => String(x || "").toLowerCase());
       let col = hdr.findIndex(h => h === "name" || h === "ime" || h.includes("name"));
