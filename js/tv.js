@@ -65,7 +65,7 @@ function playView() {
     <section class="right">
       <div class="lbl">${niceDate(date)}</div>
       <div class="count"><span class="big" id="total">0</span><span>climbers so far</span></div>
-      <div class="until">Answers close at ${esc(settings.revealTime)} · results at lunch</div>
+      <div class="until">Answers close at ${esc(hhmm(day.revealAt))} · results at lunch</div>
       <div class="lbl">Which class is climbing most?</div>
       <div class="bars" id="bars"></div>
       <div class="latest" id="latest"></div>

@@ -52,7 +52,7 @@ function route() {
     return waiting(local);
   }
   if (t >= day.revealAt) return show(`<span class="chip coral">Results are on the TV</span><h1>Today's climb is closed</h1>
-    <p class="muted">Answers were open until ${esc(settings.revealTime)}. Come back tomorrow for a new subject.</p>`);
+    <p class="muted">Answers were open until ${esc(hhmm(day.revealAt))}. Come back tomorrow for a new subject.</p>`);
   home();
 }
 
@@ -65,7 +65,7 @@ function home() {
       <li><b>↑</b><span>The fewer people who think of your answer, the higher you climb</span></li>
     </ul>
     <button class="btn" id="go">Start climbing</button>
-    <p class="muted">One climb per person and per phone. Results on the TV at ${esc(settings.revealTime)}.</p>`);
+    <p class="muted">One climb per person and per phone. Results on the TV at ${esc(hhmm(day.revealAt))}.</p>`);
   document.getElementById("go").onclick = pickClass;
 }
 
@@ -199,7 +199,7 @@ function answerList(s, scored, key) {
 
 function waiting(s) {
   show(`<span class="chip coral">Climb finished</span><h1>${esc(s.name)}</h1>
-    <p>Your answers are in. How high you climbed depends on what everyone else says, so the heights are revealed at <strong>${esc(settings.revealTime)}</strong> on the TV and here.</p>
+    <p>Your answers are in. How high you climbed depends on what everyone else says, so the heights are revealed at <strong>${esc(hhmm(day.revealAt))}</strong> on the TV and here.</p>
     <div class="total"><span class="sub">Reveal in</span><span class="big" id="cd">–</span></div>
     ${answerList(s)}`, { climb: 1 });
   const tick = () => {
