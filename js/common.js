@@ -151,7 +151,7 @@ export function mountainsSVG(climb = null, cls = "", fit = "xMidYMax slice") {
     const x = 60 + climb * 520, y = 300 - climb * 225;
     return `<g class="climber" transform="translate(${x.toFixed(1)} ${y.toFixed(1)})"><circle r="11"/><circle r="4" class="dot"/></g>`;
   })();
-  return `<svg class="mountains ${cls}" viewBox="0 0 800 320" preserveAspectRatio="${fit}" aria-hidden="true">
+  return `<svg class="mountains ${cls}" viewBox="0 0 800 320" preserveAspectRatio="${fit}" data-fit="${fit}" aria-hidden="true">
   <circle class="sun" cx="640" cy="92" r="46"/>
   <path class="m3" d="M0 230 L90 150 L150 190 L250 95 L330 160 L420 110 L520 170 L610 120 L700 175 L800 140 L800 320 L0 320Z"/>
   <path class="m2" d="M0 260 L120 175 L200 225 L300 140 L380 200 L470 150 L560 215 L660 165 L800 230 L800 320 L0 320Z"/>
@@ -174,4 +174,20 @@ export function tierIcon(id) {
     miss: `<path d="M5 5 L19 19 M19 5 L5 19" stroke="currentColor" stroke-width="3" fill="none"/>`
   };
   return `<svg class="ti ti-${id}" viewBox="0 0 24 24" aria-hidden="true">${shapes[id] || ""}</svg>`;
+}
+
+// On very wide, short areas "slice" would cut the tops off the peaks: stretch the range sideways instead.
+export function fitMountains() {
+  for (const svg of document.querySelectorAll("svg.mountains")) {
+    const w = svg.clientWidth, h = svg.clientHeight;
+    if (!w || !h) continue;
+    const want = w / h > 2.5 ? "none" : svg.dataset.fit;
+    if (svg.getAttribute("preserveAspectRatio") !== want) svg.setAttribute("preserveAspectRatio", want);
+    const sun = svg.querySelector(".sun"), k = w / h / 2.5;  // keep the sun round when stretched
+    if (sun) sun.setAttribute("transform", want === "none" ? `translate(640 92) scale(${(1 / k).toFixed(3)} 1) translate(-640 -92)` : "");
+  }
+}
+if (typeof window !== "undefined") {
+  addEventListener("resize", fitMountains);
+  new MutationObserver(() => requestAnimationFrame(fitMountains)).observe(document.documentElement, { childList: true, subtree: true });
 }

@@ -61,10 +61,11 @@
   .qh .tag { font-size: .8em; font-weight: 700; padding: .05em .55em; border-radius: 99px; background: rgba(255,255,255,.14); }
   .qh .tag.e { background: var(--amber); color: var(--ink); }
   .fade { animation: fade .8s; } @keyframes fade { from { opacity: 0; } }
-  .center { place-items: center; text-align: center; padding: 6vmin; background: linear-gradient(#cfe6e8, #eef5f4); color: var(--teal); position: relative; overflow: hidden; }
-  .center .mountains { position: absolute; left: 0; right: 0; bottom: 0; height: 45%; }
-  .center div { position: relative; }
+  .center { place-items: start center; text-align: center; padding: 14vh 6vmin 0; background: linear-gradient(#cfe6e8, #eef5f4); color: var(--teal); position: relative; overflow: hidden; }
+  .center .mountains { position: absolute; left: 0; right: 0; bottom: 0; height: 42%; }
+  .center div { position: relative; z-index: 1; }
   .center h1 { font-size: 3.4em; }
+  .center p { font-size: 1.3em; margin: .4em 0 0; color: var(--ink-2); }
 </style>
 </head>
 <body>
