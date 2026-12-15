@@ -147,6 +147,7 @@ function editor(date, day, full) {
   el.innerHTML = `<h2>Edit ${esc(niceDate(date))} · ${esc(day.subject)}</h2>
     <p class="muted">One accepted answer per line. Put other spellings on the same line after <code>|</code>, for example <code>JavaScript|JS</code>. The first spelling is the one shown on the TV.
     Capitals, accents, spaces, "the", plurals and small typos are already forgiven.</p>
+    ${full.some(l => l.some(x => x.includes("|"))) ? "" : `<p class="notice">This day was saved before other spellings were kept. Upload the questions file again first (Questions section), so spellings like <code>JS</code> aren't lost.</p>`}
     ${day.questions.map((q, qi) => `<label>Question ${qi + 1}<input type="text" data-qt="${qi}" value="${esc(q.q)}"></label>
       <label>Accepted answers (${full[qi].length})<textarea data-qa="${qi}" rows="8" style="width:100%;font:15px/1.4 monospace">${esc(full[qi].join("\n"))}</textarea></label>`).join("")}
     <div class="row"><button class="sbtn coral" id="esave">Save</button><button class="sbtn light" id="ecancel">Cancel</button></div><p class="log" id="elog"></p>`;
