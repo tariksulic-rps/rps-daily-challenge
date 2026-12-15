@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RP Summit – TV</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600;700&family=Barlow+Condensed:wght@600;700&display=swap" rel="stylesheet">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="css/style.css">
+<style>
+  /* Sized from the screen it sits in (the TV app's slide area, or a full screen). */
+  html, body { height: 100%; overflow: hidden; }
+  body { background: var(--teal); color: #fff; font-size: clamp(14px, 1.6vmin + .5vw, 30px); }
+  #tv { position: absolute; inset: 0; display: grid; }
+  .big { font-family: "Barlow Condensed", sans-serif; font-weight: 700; }
+  .lbl { text-transform: none; color: var(--teal-4); font-weight: 600; font-size: .9em; }
+
+  /* morning: QR + live counter */
+  .play { grid-template-columns: minmax(0, 44fr) minmax(0, 56fr); }
+  .play .left { position: relative; background: linear-gradient(#cfe6e8, #eef5f4 62%); color: var(--ink); padding: 4vmin 4vmin 0; display: flex; flex-direction: column; gap: 1.6vmin; overflow: hidden; }
+  .play .left .mountains { position: absolute; left: 0; right: 0; bottom: 0; height: 34%; }
+  .play .name { font: 700 2.2em/1 "Barlow Condensed", sans-serif; color: var(--teal); }
+  .play .subject { font: 700 3.6em/.95 "Barlow Condensed", sans-serif; color: var(--teal); }
+  .qr { position: relative; z-index: 1; background: #fff; border-radius: 2vmin; padding: 1.6vmin; width: min(34vmin, 78%); aspect-ratio: 1; box-shadow: 0 1vmin 3vmin rgba(15,76,92,.25); }
+  .qr svg { width: 100%; height: 100%; display: block; }
+  .scan { position: relative; z-index: 1; font: 700 1.9em/1 "Barlow Condensed", sans-serif; color: var(--coral); }
+  .play .right { padding: 4vmin; display: flex; flex-direction: column; gap: 2vmin; }
+  .count { display: flex; align-items: baseline; gap: 2vmin; }
+  .count .big { font-size: 5.2em; line-height: .9; color: #fff; }
+  .until { background: var(--coral); color: #fff; border-radius: 99px; padding: .25em .9em; font-weight: 700; align-self: flex-start; }
+  .bars { display: grid; gap: .55vmin; }
+  .brow { display: grid; grid-template-columns: 3.2em minmax(0, 1fr) 3.4em; gap: 1vmin; align-items: center; font-weight: 700; }
+  .brow .track { height: 1.25em; background: rgba(255,255,255,.12); border-radius: 99px; overflow: hidden; }
+  .brow .fill { height: 100%; background: var(--teal-4); border-radius: 99px; transition: width 1s; }
+  .brow.lead .fill { background: var(--coral); }
+  .brow .n { text-align: right; color: var(--teal-4); font-weight: 600; }
+  .latest { color: var(--teal-4); font-size: .95em; line-height: 1.4; }
+  .latest b { color: #fff; }
+
+  /* lunch: results */
+  .reveal { grid-template-rows: auto minmax(0, 1fr); }
+  .reveal header { display: flex; justify-content: space-between; align-items: center; gap: 2vmin; padding: 2.4vmin 3.5vmin; background: var(--ink); }
+  .reveal header h1 { font-size: 2.6em; } .reveal header h1 span { color: var(--coral); }
+  .reveal header .lbl { font-size: 1.1em; }
+  .cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 3vmin; padding: 2.6vmin 3.5vmin; min-height: 0; }
+  .col { display: flex; flex-direction: column; gap: 1vmin; min-height: 0; }
+  .col h2 { font-size: 1.7em; margin-bottom: .6vmin; }
+  .rank { display: grid; grid-template-columns: 1.4em 3em minmax(0, 1fr) 4.6em; gap: 1vmin; align-items: center; font-weight: 700; }
+  .rank .pos { color: var(--teal-4); text-align: right; }
+  .rank .m { text-align: right; }
+  .rank:first-of-type .fill { background: var(--amber); }
+  .top { display: grid; grid-template-columns: 1.4em minmax(0, 1fr) 2.8em 4.6em; gap: 1vmin; align-items: baseline; padding: .45vmin 0; border-bottom: 1px solid rgba(255,255,255,.12); }
+  .top .who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
+  .top .cl { color: var(--teal-4); } .top .m { text-align: right; font-weight: 700; color: var(--amber); }
+  .top:first-of-type .who { color: var(--amber); }
+  .qh { background: rgba(255,255,255,.07); border-radius: 1.4vmin; padding: 1vmin 1.4vmin; display: grid; gap: .3vmin; }
+  .qh .qq { color: var(--teal-4); font-size: .85em; }
+  .qh .line { display: flex; gap: .6em; flex-wrap: wrap; align-items: baseline; }
+  .qh .tag { font-size: .8em; font-weight: 700; padding: .05em .55em; border-radius: 99px; background: rgba(255,255,255,.14); }
+  .qh .tag.e { background: var(--amber); color: var(--ink); }
+  .fade { animation: fade .8s; } @keyframes fade { from { opacity: 0; } }
+  .center { place-items: center; text-align: center; padding: 6vmin; background: linear-gradient(#cfe6e8, #eef5f4); color: var(--teal); position: relative; overflow: hidden; }
+  .center .mountains { position: absolute; left: 0; right: 0; bottom: 0; height: 45%; }
+  .center div { position: relative; }
+  .center h1 { font-size: 3.4em; }
+</style>
+</head>
+<body>
+<div id="tv" class="center"><div><h1>RP Summit</h1><p>Loading…</p></div></div>
+<script src="vendor/qrcode.js"></script>
+<script type="module" src="js/tv.js"></script>
+</body>
+</html>

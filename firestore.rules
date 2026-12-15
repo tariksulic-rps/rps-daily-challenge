@@ -1,0 +1,102 @@
+rules_version = '2';
+// RP Summit – who may read and write what.
+// Paste this whole file into Firebase console → Firestore Database → Rules → Publish.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function isAdmin() {
+      return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+    function day(date) { return get(/databases/$(database)/documents/days/$(date)).data; }
+    function isOpen(date) {
+      return exists(/databases/$(database)/documents/days/$(date))
+        && request.time >= day(date).openAt && request.time < day(date).revealAt;
+    }
+    // answers may still be saved for 2 minutes after reveal (the last question in progress)
+    function stillSaving(date) { return request.time < day(date).revealAt + duration.value(2, 'm'); }
+    function revealed(date) { return request.time >= day(date).revealAt; }
+
+    // ---- the first Google account to open the admin page becomes the owner ----
+    match /meta/owner {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.auth.token.firebase.sign_in_provider == 'google.com'
+        && request.resource.data.uid == request.auth.uid
+        && existsAfter(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+    match /admins/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow create: if isAdmin() || (
+        signedIn() && request.auth.uid == uid
+        && request.auth.token.firebase.sign_in_provider == 'google.com'
+        && !exists(/databases/$(database)/documents/meta/owner)
+        && existsAfter(/databases/$(database)/documents/meta/owner));
+      allow update, delete: if isAdmin();
+    }
+
+    // ---- set up by the admin page ----
+    match /settings/{id} { allow read: if true; allow write: if isAdmin(); }
+    match /rosters/{cls}  { allow read: if signedIn(); allow write: if isAdmin(); }
+
+    // questions + hidden answer map: readable from the moment the day opens
+    match /days/{date} {
+      allow get: if resource == null || request.time >= resource.data.openAt || isAdmin();
+      allow list, write: if isAdmin();
+    }
+    // the real answer names: only after the lunch reveal
+    match /keys/{date} {
+      allow read: if isAdmin() || (resource != null && request.time >= resource.data.revealAt);
+      allow write: if isAdmin();
+    }
+    // how many players gave each answer: counted up as people play, readable after reveal
+    match /counts/{date} {
+      allow read: if isAdmin() || (resource != null && request.time >= resource.data.revealAt);
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin() || (
+        signedIn() && stillSaving(date)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['n', 'c'])
+        && request.resource.data.n.size() <= 5);
+    }
+
+    // one per phone per day
+    match /devlocks/{id} {
+      allow create: if signedIn()
+        && id == request.resource.data.date + '_' + request.auth.uid
+        && isOpen(request.resource.data.date);
+      allow read: if isAdmin();
+      allow delete: if isAdmin();
+    }
+    // one per student per day (public, so the name list can grey out who has played)
+    match /locks/{id} {
+      allow read: if true;
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['date', 'cls', 'name', 'at'])
+        && id.matches(request.resource.data.date + '_' + request.resource.data.cls + '_.*')
+        && isOpen(request.resource.data.date)
+        && existsAfter(/databases/$(database)/documents/plays/$(id))
+        && existsAfter(/databases/$(database)/documents/devlocks/$(request.resource.data.date + '_' + request.auth.uid));
+      allow delete: if isAdmin();
+    }
+    // the answers themselves: private until the reveal
+    match /plays/{id} {
+      allow read: if isAdmin()
+        || (signedIn() && resource.data.uid == request.auth.uid)
+        || revealed(resource.data.date);
+      allow create: if signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.done == false
+        && request.resource.data.answers.size() == 0
+        && request.resource.data.keys().hasOnly(['date', 'cls', 'name', 'uid', 'answers', 'done', 'at'])
+        && isOpen(request.resource.data.date)
+        && existsAfter(/databases/$(database)/documents/locks/$(id));
+      allow update: if signedIn()
+        && resource.data.uid == request.auth.uid
+        && resource.data.done == false
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['answers', 'done'])
+        && request.resource.data.answers.size() <= 5
+        && stillSaving(resource.data.date);
+      allow delete: if isAdmin();
+    }
+  }
+}
