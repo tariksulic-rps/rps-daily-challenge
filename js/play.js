@@ -1,6 +1,6 @@
-import { CLASSES, STAFF, SECONDS_PER_QUESTION, QUESTIONS_PER_DAY, TIERS, TOP_METRES } from "./config.js";
-import { now, dateStr, hhmm, norm, countdown, esc, matchAnswer, scorePlay, landmark, fmtM, mountainsSVG, tierIcon } from "./common.js";
-import { api } from "./backend.js";
+import { STAFF, SECONDS_PER_QUESTION, QUESTIONS_PER_DAY, TIERS, TOP_METRES } from "./config.js";
+import { now, dateStr, hhmm, norm, countdown, esc, matchAnswer, scorePlay, landmark, fmtM, mountainsSVG, tierIcon, mergeCounts, rankPlayers } from "./common.js";
+import { api, boardKey } from "./backend.js";
 
 const $screen = document.getElementById("screen");
 const $hero = document.getElementById("hero");
@@ -28,8 +28,7 @@ function show(html, opts = {}) {
 async function boot() {
   try {
     me = await api.init();
-    settings = await api.getSettings();
-    day = await api.getDay(date);
+    [settings, day, schools] = await Promise.all([api.getSettings(), api.getDay(date), api.getSchools()]);
   } catch (e) {
     console.error(e);
     return show(`<h1>Can't reach the mountain</h1><p class="muted">Check your internet connection and try again.</p>
@@ -66,29 +65,53 @@ function home() {
     </ul>
     <button class="btn" id="go">Start climbing</button>
     <p class="muted">One climb per person and per phone. Results on the TV at ${esc(hhmm(day.revealAt))}.</p>`);
-  document.getElementById("go").onclick = pickClass;
+  document.getElementById("go").onclick = chooseStart;
 }
 
 // ---------------------------------------------------------------- who are you
+// The school comes from the TV's QR code (?s=rpi); otherwise the student picks it (and it's remembered).
+let schools = [], school = null;
+const SCHOOL_LS = "rps-school";
+function chooseStart() {
+  const wanted = new URLSearchParams(location.search).get("s") || (() => { try { return localStorage.getItem(SCHOOL_LS); } catch { return null; } })();
+  school = schools.find(x => x.id === wanted) || (schools.length === 1 ? schools[0] : null);
+  school ? pickClass() : pickSchool();
+}
+function pickSchool() {
+  show(`<h2>Your school</h2>
+    <div class="grid-classes">${schools.map(x => `<button class="staff school" data-s="${esc(x.id)}">${esc(x.name)}</button>`).join("")}</div>
+    <button class="link" id="back">Back</button>`, { small: true });
+  $screen.querySelectorAll("[data-s]").forEach(b => b.onclick = () => {
+    school = schools.find(x => x.id === b.dataset.s);
+    try { localStorage.setItem(SCHOOL_LS, school.id); } catch {}
+    pickClass();
+  });
+  document.getElementById("back").onclick = home;
+}
 function pickClass() {
-  show(`<h2>Your class</h2>
-    <div class="grid-classes">${CLASSES.map(c => `<button data-c="${c}">${c}</button>`).join("")}
+  show(`<h2>Your class</h2><p class="muted">${esc(school.name)}${schools.length > 1 ? ` · <button class="link inline" id="chs">change school</button>` : ""}</p>
+    <div class="grid-classes">${school.classes.map(c => `<button data-c="${esc(c)}">${esc(c)}</button>`).join("")}
       <button class="staff" data-c="${STAFF}">Staff</button></div>
     <button class="link" id="back">Back</button>`, { small: true });
   $screen.querySelectorAll("[data-c]").forEach(b => b.onclick = () => b.dataset.c === STAFF ? staffName() : pickName(b.dataset.c));
   document.getElementById("back").onclick = home;
+  const chs = document.getElementById("chs"); if (chs) chs.onclick = pickSchool;
 }
 
 async function pickName(cls) {
-  show(`<h2>${cls} · find your name</h2><p class="muted">Loading…</p>`, { small: true });
+  show(`<h2>${esc(cls)} · find your name</h2><p class="muted">Loading…</p>`, { small: true });
   let names = [], taken = new Set();
   try {
-    const [r, locks] = await Promise.all([api.getRoster(cls), api.listLocks(date, cls)]);
+    const [r, locks] = await Promise.all([api.getRoster(school.id, cls), api.listLocks(date, school.id, cls)]);
     names = r; locks.forEach(l => taken.add(l.name));
   } catch (e) { console.error(e); }
-  if (!names.length) return show(`<h2>${cls}</h2><p class="notice">This class list hasn't been added yet. Ask your ICT teacher.</p>
-    <button class="link" id="back">Back</button>`, { small: true }), (document.getElementById("back").onclick = pickClass);
-  show(`<h2>${cls} · find your name</h2>
+  if (!names.length) {
+    show(`<h2>${esc(cls)}</h2><p class="notice">This class list hasn't been added yet. Ask your ICT teacher.</p>
+      <button class="link" id="back">Back</button>`, { small: true });
+    document.getElementById("back").onclick = pickClass;
+    return;
+  }
+  show(`<h2>${esc(cls)} · find your name</h2>
     <ul class="names">${names.map((n, i) => `<li><button data-i="${i}" ${taken.has(n) ? "disabled" : ""}><span>${esc(n)}</span>${taken.has(n) ? "<small>already climbed</small>" : ""}</button></li>`).join("")}</ul>
     <button class="link" id="back">Back</button>`, { small: true });
   $screen.querySelectorAll("[data-i]").forEach(b => b.onclick = () => confirmWho(cls, names[b.dataset.i]));
@@ -108,7 +131,7 @@ function staffName() {
 }
 
 function confirmWho(cls, name) {
-  show(`<span class="chip">${esc(cls)}</span><h1>${esc(name)}</h1>
+  show(`<span class="chip">${esc(school.short || school.name)} · ${esc(cls)}</span><h1>${esc(name)}</h1>
     <p class="notice">Is this you? You can climb only once today, and this phone can't be used again today.</p>
     <button class="btn" id="yes">Yes, start the timer</button>
     <button class="btn ghost" id="no">No, go back</button>`, { small: true });
@@ -116,8 +139,8 @@ function confirmWho(cls, name) {
   document.getElementById("yes").onclick = async e => {
     e.target.disabled = true; e.target.textContent = "Starting…";
     try {
-      const id = await api.startPlay(date, cls, name);
-      const s = { id, cls, name, answers: [], done: false, qi: 0 };
+      const id = await api.startPlay(date, school.id, cls, name);
+      const s = { id, date, school: school.id, cls, name, answers: [], done: false, qi: 0 };
       saveLocal(s);
       question(s);
     } catch (err) {
@@ -200,7 +223,7 @@ async function submit(s, text, secs, ci = -1, tries = []) {
   show(`<div class="flash ${ci >= 0 ? "ok" : "no"}">${ci >= 0 ? "On the trail ✓" : "Time's up"}</div>
     <p class="muted" style="text-align:center">${ci >= 0 ? "That answer counts. Its height is revealed at lunch." : "No answer on our map this time – no metres for this one."}</p>`, { small: true, climb: s.qi / QUESTIONS_PER_DAY });
   for (let tries2 = 0; tries2 < 3; tries2++) {
-    try { await api.saveAnswer(s.id, date, qi, ans, s.answers, s.done); break; }
+    try { await api.saveAnswer({ ...s, date: s.date || date, school: s.school || "rpi" }, qi, ans, s.answers, s.done); break; }
     catch (e) { console.error(e); await new Promise(r => setTimeout(r, 800 * (tries2 + 1))); }
   }
   timers.push(setTimeout(() => s.done ? waiting(s) : question(s), 1100));
@@ -235,20 +258,55 @@ function waiting(s) {
 
 async function results(s) {
   show(`<p class="muted">Measuring your climb…</p>`, { small: true });
-  let counts = null, key = null;
+  let boards = null, key = null, counts = null;
   for (let i = 0; i < 4 && !counts; i++) {
-    try { [counts, key] = await Promise.all([api.getCounts(date), api.getKey(date)]); } catch (e) { console.error(e); }
+    try {
+      [boards, key] = await Promise.all([api.getBoards(date), api.getKey(date)]);
+      const merged = mergeCounts(boards);
+      if (Object.keys(merged.n).length) counts = merged;
+    } catch (e) { console.error(e); }
     if (!counts) await new Promise(r => setTimeout(r, 3000));
   }
   if (!counts) return show(`<h2>Results aren't ready yet</h2><p class="muted">Try again in a minute.</p>
     <button class="btn" onclick="location.reload()">Refresh</button>`, { small: true });
   const sc = scorePlay(s, counts);
   const lm = landmark(sc.metres);
+  const players = rankPlayers(boards, counts);
+  const myKey = boardKey(s.cls, s.name), mySchool = s.school || "rpi";
+  const mine = players.find(p => p.school === mySchool && p.key === myKey);
+  let standing = "";
+  if (mine && players.length > 1) {
+    const below = players.filter(p => p.total < mine.total).length;
+    const pct = Math.round(below / (players.length - 1) * 100);
+    const inSchool = players.filter(p => p.school === mySchool);
+    const schoolRank = inSchool.findIndex(p => p === mine) + 1;
+    const sch = schools.find(x => x.id === mySchool);
+    const multi = new Set(players.map(p => p.school)).size > 1;
+    standing = `<div class="standing">
+        <div class="rankbig">#${mine.rank}<span> of ${players.length} climbers</span></div>
+        <p>You climbed higher than <strong>${pct}%</strong> of players today.${multi ? `<br>#${schoolRank} of ${inSchool.length} at ${esc(sch?.short || sch?.name || "")}.` : ""}</p>
+        ${histogram(players.map(p => p.metres), mine.metres)}
+      </div>`;
+  }
   show(`<span class="chip">${esc(s.cls)} · ${esc(day.subject)}</span><h1>${esc(s.name)}</h1>
     <div class="total"><span class="sub">You reached</span><span class="big">${fmtM(sc.metres)}</span>
       <span class="sub">${sc.metres >= TOP_METRES ? "The top of Maglić, the highest peak in Bosnia and Herzegovina" : lm ? `Higher than ${lm.name} (${fmtM(lm.m)})` : "Keep climbing – Igman is at 1,502 m"} · ${sc.total} points</span></div>
+    ${standing}
     ${answerList(s, sc, key)}
     <p class="muted">Class ranking and top climbers are on the TV. New subject tomorrow!</p>`, { climb: Math.min(1, sc.metres / TOP_METRES) });
+}
+
+// How everyone's heights spread out, with "you" marked: a little mountain of bars.
+function histogram(values, mine) {
+  const bins = 12, w = 100 / bins, counts = new Array(bins).fill(0);
+  const bin = v => Math.min(bins - 1, Math.floor(v / TOP_METRES * bins));
+  values.forEach(v => counts[bin(v)]++);
+  const max = Math.max(...counts), me = bin(mine);
+  return `<svg class="hist" viewBox="0 0 100 46" preserveAspectRatio="none" role="img" aria-label="Heights of all climbers today; your bar is highlighted">
+    ${counts.map((c, i) => `<rect x="${(i * w + 0.6).toFixed(2)}" y="${(40 - c / max * 36).toFixed(2)}" width="${(w - 1.2).toFixed(2)}" height="${(c / max * 36 + 0.01).toFixed(2)}" class="${i === me ? "me" : ""}"/>`).join("")}
+    <line x1="0" y1="40.3" x2="100" y2="40.3"/>
+  </svg>
+  <div class="histlab"><span>0 m</span><span>orange bar = you</span><span>${fmtM(TOP_METRES)}</span></div>`;
 }
 
 boot();

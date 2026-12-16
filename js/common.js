@@ -135,6 +135,36 @@ export function scorePlay(play, counts) {
   }
   return { total, rows, metres: metres(total) };
 }
+// ---------- whole-day results from the school scoreboards ----------
+export function mergeCounts(boards) {
+  const n = {}, c = {};
+  const add = src => {
+    for (const [qi, v] of Object.entries(src?.n || {})) n[qi] = (n[qi] || 0) + v;
+    for (const [qi, m] of Object.entries(src?.c || {})) for (const [ci, v] of Object.entries(m || {})) { c[qi] ||= {}; c[qi][ci] = (c[qi][ci] || 0) + v; }
+  };
+  (boards?.shards || []).forEach(add);
+  if (boards?.legacy) add(boards.legacy);
+  return { n, c };
+}
+// Every player of the day with points and metres, best first. `plays` is only needed for days before scoreboards existed.
+export function rankPlayers(boards, counts, plays = null) {
+  let list = [];
+  for (const sh of boards?.shards || []) for (const [key, e] of Object.entries(sh.b || {}))
+    list.push({ key, school: sh.school, cls: e.k, name: e.n, t: e.t || 0, answers: (e.a || []).map(ci => ({ ci })) });
+  if (!list.length && plays) list = plays.filter(p => (p.answers || []).length).map(p => ({
+    school: p.school || "rpi", cls: p.cls, name: p.name, answers: p.answers, t: p.answers.reduce((s, a) => s + (a?.s || 20), 0) }));
+  list.forEach(p => Object.assign(p, scorePlay(p, counts)));
+  list.sort((a, b) => b.total - a.total || a.t - b.t);
+  list.forEach((p, i) => p.rank = i && p.total === list[i - 1].total && p.t === list[i - 1].t ? list[i - 1].rank : i + 1);
+  return list;
+}
+// average metres per team ([school, class] pairs) and per school
+export function teamAverages(players, keyFn) {
+  const m = new Map();
+  players.forEach(p => { const k = keyFn(p); const x = m.get(k) || { key: k, sum: 0, n: 0 }; x.sum += p.metres; x.n++; m.set(k, x); });
+  return [...m.values()].map(x => ({ ...x, avg: Math.round(x.sum / x.n) })).sort((a, b) => b.avg - a.avg || b.n - a.n);
+}
+
 export const metres = points => Math.round(points / (100 * QUESTIONS_PER_DAY) * TOP_METRES);
 export function landmark(m) {
   let passed = null;

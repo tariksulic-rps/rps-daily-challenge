@@ -1,10 +1,12 @@
-import { TEAMS, STAFF, PLAY_URL } from "./config.js";
-import { now, dateStr, hhmm, at, esc, scorePlay, fmtM, mountainsSVG, niceDate } from "./common.js";
+import { STAFF, PLAY_URL, teamsOf } from "./config.js";
+import { now, dateStr, hhmm, at, esc, fmtM, mountainsSVG, niceDate, mergeCounts, rankPlayers, teamAverages } from "./common.js";
 import { api } from "./backend.js";
 
 const $tv = document.getElementById("tv");
 const date = dateStr();
 let settings, day, mode = "", rosterSize = {}, stopLocks = null, rotate = null, refresh = null;
+// Each school's TV opens tv.html?school=<id> (the first school when missing).
+let schools = [], school = null, TEAMS = [];
 
 // Tell the school TV app (if we are inside it) whether there is anything to show.
 function status(m) {
@@ -22,8 +24,10 @@ function center(title, text, m = "none") {
 async function boot() {
   try {
     await api.init();
-    settings = await api.getSettings();
-    day = await api.getDay(date);
+    [settings, day, schools] = await Promise.all([api.getSettings(), api.getDay(date), api.getSchools()]);
+    const want = new URLSearchParams(location.search).get("school");
+    school = schools.find(x => x.id === want) || schools[0];
+    TEAMS = teamsOf(school);
   } catch (e) {
     console.error(e);
     center("RP Summit", "Can't reach the game right now.");
@@ -31,7 +35,7 @@ async function boot() {
   }
   if (!day) return center("RP Summit", "No climb today. See you on the next school day!");
   if (day.locked) { center("RP Summit", `Today's climb opens at ${settings.openTime}.`); return setTimeout(() => location.reload(), 60000); }
-  try { await Promise.all(TEAMS.filter(t => t !== STAFF).map(async t => rosterSize[t] = (await api.getRoster(t)).length)); } catch {}
+  try { await Promise.all(TEAMS.filter(t => t !== STAFF).map(async t => rosterSize[t] = (await api.getRoster(school.id, t)).length)); } catch {}
   schedule();
 }
 
@@ -46,7 +50,7 @@ function schedule() {
 // ---------------------------------------------------------------- morning
 function qrSVG() {
   const q = window.qrcode(0, "M");
-  q.addData(`${PLAY_URL}?d=${date}`);
+  q.addData(`${PLAY_URL}?s=${encodeURIComponent(school.id)}&d=${date}`);
   q.make();
   return q.createSvgTag({ cellSize: 4, margin: 0, scalable: true });
 }
@@ -55,7 +59,7 @@ function playView() {
   $tv.className = "play";
   $tv.innerHTML = `
     <section class="left">
-      <div class="name">RP Summit</div>
+      <div class="name">RP Summit${schools.length > 1 ? ` <span class="sch">${esc(school.short || school.name)}</span>` : ""}</div>
       <div class="lbl" style="color:var(--ink-2)">Today's subject</div>
       <div class="subject">${esc(day.subject)}</div>
       <div class="qr">${qrSVG()}</div>
@@ -69,11 +73,16 @@ function playView() {
       <div class="lbl">Which class is climbing most?</div>
       <div class="bars" id="bars"></div>
       <div class="latest" id="latest"></div>
+      <div class="latest" id="others"></div>
     </section>`;
   status("play");
   stopLocks = api.watchLocks(date, locks => {
     if (!locks) return;
+    const all = locks;
+    locks = locks.filter(l => (l.school || "rpi") === school.id);
     document.getElementById("total").textContent = locks.length;
+    if (schools.length > 1) document.getElementById("others").innerHTML = schools.filter(x => x.id !== school.id)
+      .map(x => `<b>${all.filter(l => l.school === x.id).length}</b> climbing at ${esc(x.short || x.name)}`).join(" · ");
     const by = Object.fromEntries(TEAMS.map(t => [t, 0]));
     locks.forEach(l => { if (by[l.cls] !== undefined) by[l.cls]++; });
     const pct = t => t === STAFF ? null : rosterSize[t] ? by[t] / rosterSize[t] : 0;
@@ -91,21 +100,25 @@ function playView() {
 
 // ---------------------------------------------------------------- lunch
 async function revealView() {
-  let plays, counts, key;
-  try { [plays, counts, key] = await Promise.all([api.listPlays(date), api.getCounts(date), api.getKey(date)]); }
-  catch (e) { console.error(e); }
-  if (!plays || !counts) { center("RP Summit", "Counting the answers…", "reveal"); return setTimeout(revealView, 15000); }
-
-  const scored = plays.filter(p => (p.answers || []).length).map(p => {
-    const s = scorePlay(p, counts);
-    return { ...p, ...s, secs: (p.answers || []).reduce((a, x) => a + (x?.s || 20), 0) };
-  });
-  const classes = TEAMS.map(t => {
-    const list = scored.filter(p => p.cls === t);
-    return { t, n: list.length, avg: list.length ? Math.round(list.reduce((a, p) => a + p.metres, 0) / list.length) : 0 };
-  }).sort((a, b) => b.avg - a.avg || b.n - a.n);
+  let boards, key, counts, players = [];
+  try {
+    [boards, key] = await Promise.all([api.getBoards(date), api.getKey(date)]);
+    counts = mergeCounts(boards);
+    players = rankPlayers(boards, counts);
+    if (!players.length && boards.legacy) players = rankPlayers(boards, counts, await api.listPlays(date)); // days before scoreboards
+  } catch (e) { console.error(e); }
+  if (!counts || !Object.keys(counts.n).length) {
+    if (counts && now() > day.revealAt + 10 * 60000) return center("RP Summit", "Nobody climbed today.", "reveal");
+    center("RP Summit", "Counting the answers…", "reveal"); return setTimeout(revealView, 15000);
+  }
+  const multi = schools.length > 1;
+  const short = id => { const x = schools.find(s => s.id === id); return x ? (x.short || x.name) : id; };
+  const mine = players.filter(p => p.school === school.id);
+  const avg = new Map(teamAverages(mine, p => p.cls).map(t => [t.key, t]));
+  const classes = TEAMS.map(t => ({ t, n: avg.get(t)?.n || 0, avg: avg.get(t)?.avg || 0 })).sort((a, b) => b.avg - a.avg || b.n - a.n);
   const maxAvg = Math.max(1, ...classes.map(c => c.avg));
-  const top = [...scored].sort((a, b) => b.total - a.total || a.secs - b.secs).slice(0, 10);
+  const top = players.slice(0, 10);
+  const bestHere = mine[0];
 
   const highlights = day.questions.map((q, qi) => {
     const c = Object.entries(counts.c?.[qi] || {}).filter(([, n]) => n > 0).map(([ci, n]) => ({ name: key?.answers?.[qi]?.[ci] || "?", n }));
@@ -115,11 +128,18 @@ async function revealView() {
     return { q: q.q, common: c[0], total, eagles: eagles.slice(0, 4), moreEagles: Math.max(0, eagles.length - 4), rarest: c.length > 1 ? c[c.length - 1] : null };
   });
 
-  const ranking = `<div class="col"><h2>Class ranking</h2>${classes.map((c, i) => `
-    <div class="rank brow"><span class="pos">${i + 1}</span><span>${c.t}</span><span class="track"><span class="fill" style="display:block;width:${Math.round(c.avg / maxAvg * 100)}%"></span></span><span class="m">${c.n ? fmtM(c.avg) : "–"}</span></div>`).join("")}
+  const ranking = `<div class="col"><h2>${multi ? esc(short(school.id)) + " · classes" : "Class ranking"}</h2>${classes.map((c, i) => `
+    <div class="rank brow"><span class="pos">${i + 1}</span><span>${esc(c.t)}</span><span class="track"><span class="fill" style="display:block;width:${Math.round(c.avg / maxAvg * 100)}%"></span></span><span class="m">${c.n ? fmtM(c.avg) : "–"}</span></div>`).join("")}
     <div class="lbl">Average height of each class's climbers</div></div>`;
-  const topList = `<div class="col fade"><h2>Top climbers</h2>${top.length ? top.map((p, i) => `
-    <div class="top"><span class="pos">${i + 1}</span><span class="who">${esc(p.name)}</span><span class="cl">${esc(p.cls)}</span><span class="m">${fmtM(p.metres)}</span></div>`).join("") : "<p>No climbers today.</p>"}</div>`;
+  const topList = `<div class="col fade"><h2>Top climbers${multi ? " · all schools" : ""}</h2>${top.length ? top.map(p => `
+    <div class="top ${p.school === school.id ? "" : "other"}"><span class="pos">${p.rank}</span><span class="who">${esc(p.name)}</span><span class="cl">${multi ? esc(short(p.school)) + " " : ""}${esc(p.cls)}</span><span class="m">${fmtM(p.metres)}</span></div>`).join("") : "<p>No climbers today.</p>"}
+    ${multi && bestHere && bestHere.rank > 10 ? `<div class="lbl">Best at ${esc(short(school.id))}: <b style="color:#fff">${esc(bestHere.name)}</b> ${esc(bestHere.cls)} · #${bestHere.rank} · ${fmtM(bestHere.metres)}</div>` : ""}</div>`;
+  const sch = teamAverages(players, p => p.school);
+  const maxS = Math.max(1, ...sch.map(x => x.avg));
+  const schoolsPanel = `<div class="col fade"><h2>School vs school</h2>${sch.map((x, i) => `
+    <div class="rank brow school-row ${x.key === school.id ? "here" : ""}"><span class="pos">${i + 1}</span><span class="sn">${esc(short(x.key))}</span><span class="track"><span class="fill" style="display:block;width:${Math.round(x.avg / maxS * 100)}%"></span></span><span class="m">${fmtM(x.avg)}</span></div>
+    <div class="lbl" style="margin:-.4vmin 0 .8vmin 2.4em">${x.n} climbers</div>`).join("")}
+    <div class="lbl">Average height of each school's climbers</div></div>`;
   const rare = `<div class="col fade"><h2>Rarest answers</h2>${highlights.map(h => `
     <div class="qh"><span class="qq">${esc(h.q)}</span>
       ${h.common ? `<div class="line"><span class="tag">Most common</span><b>${esc(h.common.name)}</b><span class="lbl">${Math.round(h.common.n / Math.max(1, h.total) * 100)}%</span></div>` : ""}
@@ -127,17 +147,17 @@ async function revealView() {
         : h.rarest ? `<span class="tag">Rarest</span><b>${esc(h.rarest.name)}</b>` : `<span class="lbl">No answers</span>`}</div></div>`).join("")}</div>`;
 
   $tv.className = "reveal";
-  $tv.innerHTML = `<header><h1>Today's summit · <span>${esc(day.subject)}</span></h1><span class="lbl">${scored.length} climbers · ${niceDate(date)}</span></header>
+  $tv.innerHTML = `<header><h1>Today's summit · <span>${esc(day.subject)}</span></h1><span class="lbl">${multi ? `${mine.length} climbers here · ${players.length} in all schools` : `${players.length} climbers`} · ${niceDate(date)}</span></header>
     <div class="cols">${ranking}<div id="swap" style="display:contents"></div></div>`;
   status("reveal");
-  let flip = false;
-  const swap = () => { const el = document.getElementById("swap"); if (el) el.innerHTML = (flip = !flip) ? topList : rare; };
+  const panels = multi && sch.length > 1 ? [topList, schoolsPanel, rare] : [topList, rare];
+  let i = 0;
+  const swap = () => { const el = document.getElementById("swap"); if (el) el.innerHTML = panels[i++ % panels.length]; };
   swap();
-  clearInterval(rotate); rotate = setInterval(swap, 15000);
-  // Refresh only during the lunch takeover (every 5 minutes): each refresh reads every player's record,
-  // so refreshing all afternoon would use up the free daily Firebase reads.
+  clearInterval(rotate); rotate = setInterval(swap, 12000);
+  // Scoreboards are a handful of records, so refreshing is cheap: every 3 minutes until the end of the day.
   clearTimeout(refresh);
-  if (now() < at(date, settings.endTime || "13:25")) refresh = setTimeout(revealView, 5 * 60000);
+  if (boards?.shards?.some(x => x.b)) refresh = setTimeout(revealView, 3 * 60000);
 }
 
 // a fresh start every night

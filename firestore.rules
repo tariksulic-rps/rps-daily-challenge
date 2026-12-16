@@ -49,14 +49,20 @@ service cloud.firestore {
       allow read: if isAdmin() || (resource != null && request.time >= resource.data.revealAt);
       allow write: if isAdmin();
     }
-    // how many players gave each answer: counted up as people play, readable after reveal
-    match /counts/{date} {
-      allow read: if isAdmin() || (resource != null && request.time >= resource.data.revealAt);
-      allow create, delete: if isAdmin();
+    // Scoreboards: counts/<date>_<school> (each school's answers of the day, filled in as people play)
+    // and counts/<date> (the single counter used before schools existed). Readable after the reveal.
+    match /counts/{id} {
+      allow read: if isAdmin() || (resource != null && revealed(resource.data.get('date', id)));
+      allow create: if isAdmin() || (
+        signedIn()
+        && request.resource.data.keys().hasOnly(['date', 'n', 'c', 'b'])
+        && id.matches(request.resource.data.date + '_[a-z0-9]+')
+        && exists(/databases/$(database)/documents/days/$(request.resource.data.date))
+        && stillSaving(request.resource.data.date));
       allow update: if isAdmin() || (
-        signedIn() && stillSaving(date)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['n', 'c'])
-        && request.resource.data.n.size() <= 5);
+        signedIn() && stillSaving(resource.data.get('date', id))
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['n', 'c', 'b']));
+      allow delete: if isAdmin();
     }
 
     // one per phone per day
@@ -71,8 +77,8 @@ service cloud.firestore {
     match /locks/{id} {
       allow read: if true;
       allow create: if signedIn()
-        && request.resource.data.keys().hasOnly(['date', 'cls', 'name', 'at'])
-        && id.matches(request.resource.data.date + '_' + request.resource.data.cls + '_.*')
+        && request.resource.data.keys().hasOnly(['date', 'school', 'cls', 'name', 'at'])
+        && id.matches(request.resource.data.date + '_.*')
         && isOpen(request.resource.data.date)
         && existsAfter(/databases/$(database)/documents/plays/$(id))
         && existsAfter(/databases/$(database)/documents/devlocks/$(request.resource.data.date + '_' + request.auth.uid));
@@ -87,7 +93,7 @@ service cloud.firestore {
         && request.resource.data.uid == request.auth.uid
         && request.resource.data.done == false
         && request.resource.data.answers.size() == 0
-        && request.resource.data.keys().hasOnly(['date', 'cls', 'name', 'uid', 'answers', 'done', 'at'])
+        && request.resource.data.keys().hasOnly(['date', 'school', 'cls', 'name', 'uid', 'answers', 'done', 'at'])
         && isOpen(request.resource.data.date)
         && existsAfter(/databases/$(database)/documents/locks/$(id));
       allow update: if isAdmin() || signedIn()

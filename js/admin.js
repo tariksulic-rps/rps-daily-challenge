@@ -1,10 +1,10 @@
-import { CLASSES, ROSTER_FILE_FIRST_NUMBER, QUESTIONS_PER_DAY, DEFAULT_TIMES } from "./config.js";
-import { now, dateStr, at, esc, norm, buildMatcher, matchAnswer, niceDate, scorePlay, fmtM } from "./common.js";
-import { api, MOCK } from "./backend.js";
+import { ROSTER_FILE_FIRST_NUMBER, QUESTIONS_PER_DAY, DEFAULT_TIMES } from "./config.js";
+import { now, dateStr, at, esc, norm, buildMatcher, matchAnswer, niceDate, scorePlay, fmtM, mergeCounts, teamAverages } from "./common.js";
+import { api, MOCK, boardKey } from "./backend.js";
 
 const $app = document.getElementById("app");
 const today = dateStr();
-let me, settings;
+let me, settings, schools = [];
 
 const head = right => `<header><h1>RP Summit · admin${MOCK ? " <span class='pill'>test mode</span>" : ""}</h1><div class="row">${right || ""}</div></header>`;
 const randSalt = () => [...crypto.getRandomValues(new Uint8Array(8))].map(b => b.toString(16).padStart(2, "0")).join("");
@@ -41,7 +41,7 @@ function claimView() {
 
 // ---------------------------------------------------------------- dashboard
 async function dashboard() {
-  settings = await api.getSettings();
+  [settings, schools] = await Promise.all([api.getSettings(), api.getSchools()]);
   $app.innerHTML = head(`<a class="sbtn light" href="./${MOCK ? "?mock=1" : ""}" target="_blank">Phone page</a>
       <a class="sbtn light" href="tv.html${MOCK ? "?mock=1" : ""}" target="_blank">TV page</a>
       <button class="sbtn light" id="out">Sign out</button>`) + `
@@ -49,10 +49,11 @@ async function dashboard() {
     <section class="card" id="test"></section>
     <section class="card" id="days"></section>
     <section class="card" id="rosters"></section>
+    <section class="card" id="schools"></section>
     <section class="card" id="settings"></section>
     <section class="card" id="admins"></section>`;
   document.getElementById("out").onclick = async () => { await api.signOut(); location.reload(); };
-  dayCard(today); testCard(); daysCard(); rostersCard(); settingsCard(); adminsCard();
+  dayCard(today); testCard(); daysCard(); rostersCard(); schoolsCard(); settingsCard(); adminsCard();
 }
 
 // ---------------------------------------------------------------- one day (today or history)
@@ -64,7 +65,9 @@ async function dayCard(date = viewDate) {
   const el = document.getElementById("today");
   el.innerHTML = `<h2>Results and answers</h2><p class="muted">Loading…</p>`;
   const days = (await api.listDays()).sort((a, b) => b.date.localeCompare(a.date));
-  const [day, plays, counts, key] = await Promise.all([api.getDay(date), api.listPlays(date).catch(() => []), api.getCounts(date), api.getKey(date)]);
+  const [day, plays, boards, key] = await Promise.all([api.getDay(date), api.listPlays(date).catch(() => []), api.getBoards(date), api.getKey(date)]);
+  const counts = mergeCounts(boards);
+  const sname = id => { const x = schools.find(s => s.id === (id || "rpi")); return x ? (x.short || x.name) : id; };
   const pick = `<label>Day <select id="dsel">${days.map(d => `<option value="${d.date}" ${d.date === date ? "selected" : ""}>${esc(niceDate(d.date))} · ${esc(d.subject)}${d.date === today ? " (today)" : ""}</option>`).join("")}
       ${days.some(d => d.date === date) ? "" : `<option selected value="${date}">${esc(niceDate(date))} (today)</option>`}</select></label>`;
   if (!day) {
@@ -76,20 +79,22 @@ async function dayCard(date = viewDate) {
   const revealed = now() >= day.revealAt;
   const scored = plays.map(p => ({ ...p, sc: counts ? scorePlay(p, counts) : null }));
   scored.sort((a, b) => (b.sc?.total || 0) - (a.sc?.total || 0) || a.cls.localeCompare(b.cls));
-  const byClass = {};
-  scored.forEach(p => { (byClass[p.cls] ||= []).push(p.sc?.metres || 0); });
-  const ranking = Object.entries(byClass).map(([c, m]) => [c, Math.round(m.reduce((a, b) => a + b, 0) / m.length), m.length]).sort((a, b) => b[1] - a[1]);
+  const flat = scored.filter(p => p.sc).map(p => ({ ...p, school: p.school || "rpi", metres: p.sc.metres }));
+  const multi = new Set(flat.map(p => p.school)).size > 1;
+  const ranking = schools.map(sc => ({ sc, list: teamAverages(flat.filter(p => p.school === sc.id), p => p.cls) })).filter(x => x.list.length);
+  const schoolRank = teamAverages(flat, p => p.school);
 
   el.innerHTML = `<h2>Results and answers</h2>
     <div class="row">${pick}<button class="sbtn light" id="rf">Refresh</button>
       <button class="sbtn light" id="edit">Edit questions and accepted answers</button></div>
     <p><strong>${esc(day.subject)}</strong>${day.test ? " <span class='pill'>test round</span>" : ""} · ${plays.length} climbers ·
       ${revealed ? "results are out" : "answers close at " + new Date(day.revealAt).toTimeString().slice(0, 5)}</p>
-    ${ranking.length ? `<p>Class ranking: ${ranking.map(([c, m, n], i) => `<span class="pill">${i + 1}. ${esc(c)} ${fmtM(m)} (${n})</span>`).join(" ")}</p>` : ""}
+    ${multi ? `<p>Schools: ${schoolRank.map((x, i) => `<span class="pill">${i + 1}. ${esc(sname(x.key))} ${fmtM(x.avg)} (${x.n})</span>`).join(" ")}</p>` : ""}
+    ${ranking.map(r => `<p>${esc(r.sc.short || r.sc.name)} classes: ${r.list.map((x, i) => `<span class="pill">${i + 1}. ${esc(x.key)} ${fmtM(x.avg)} (${x.n})</span>`).join(" ")}</p>`).join("")}
     <div id="rej"></div>
     <details ${plays.length ? "" : "open"}><summary>All climbers (${plays.length})</summary>
-    <div class="scroll"><table><thead><tr><th>Class</th><th>Name</th>${day.questions.map((q, i) => `<th>Q${i + 1}</th>`).join("")}<th>Height</th><th></th></tr></thead><tbody>
-    ${scored.map((p, i) => `<tr><td>${esc(p.cls)}</td><td>${esc(p.name)}${p.done ? "" : " <span class='pill'>not finished</span>"}</td>
+    <div class="scroll"><table><thead><tr><th>School</th><th>Class</th><th>Name</th>${day.questions.map((q, i) => `<th>Q${i + 1}</th>`).join("")}<th>Height</th><th></th></tr></thead><tbody>
+    ${scored.map((p, i) => `<tr><td>${esc(sname(p.school))}</td><td>${esc(p.cls)}</td><td>${esc(p.name)}${p.done ? "" : " <span class='pill'>not finished</span>"}</td>
       ${day.questions.map((q, qi) => { const a = p.answers?.[qi]; return `<td>${a ? (a.ci >= 0 ? "✓ " : "✗ ") + esc(a.t || "–") + (a.x?.length ? `<br><span class="log">tried: ${esc(a.x.join(", "))}</span>` : "") : ""}</td>`; }).join("")}
       <td>${p.sc ? fmtM(p.sc.metres) : ""}</td><td><button class="sbtn light" data-r="${i}">Let play again</button></td></tr>`).join("")}
     </tbody></table></div></details>`;
@@ -167,8 +172,11 @@ async function applyLists(date, day, texts, full) {
   for (let qi = 0; qi < full.length; qi++) questions.push({ q: texts[qi], ...(await buildMatcher(full[qi], day.salt)) });
   const key = { answers: Object.fromEntries(full.map((l, i) => [i, l.map(canonOf)])), full: Object.fromEntries(full.map((l, i) => [i, l])) };
   const plays = await api.listPlays(date).catch(() => []);
-  const changed = [], n = {}, c = {};
+  const changed = [], shards = {}, legacy = { n: {}, c: {} };
+  let hasLegacy = false;
   for (const p of plays) {
+    const sh = p.school ? (shards[p.school] ||= { n: {}, c: {}, b: {} }) : (hasLegacy = true, legacy);
+    const { n, c } = sh;
     let dirty = false;
     const answers = [];
     for (let qi = 0; qi < (p.answers || []).length; qi++) {
@@ -185,8 +193,9 @@ async function applyLists(date, day, texts, full) {
       if (best.ci >= 0) { c[qi] ||= {}; c[qi][best.ci] = (c[qi][best.ci] || 0) + 1; }
     }
     if (dirty) changed.push({ id: p.id, answers });
+    if (p.school && answers.length) sh.b[boardKey(p.cls, p.name)] = { n: p.name, k: p.cls, a: answers.map(x => x ? x.ci : -1), t: Math.round(answers.reduce((s, x) => s + (x?.s || 0), 0) * 10) / 10 };
   }
-  await api.saveAnswerLists(date, questions, key, changed, plays.length ? { n, c } : null);
+  await api.saveAnswerLists(date, questions, key, changed, { shards, legacy: hasLegacy ? legacy : null });
 }
 
 // ---------------------------------------------------------------- test round
@@ -220,7 +229,7 @@ async function testCard() {
     const [sd, sk] = await Promise.all([api.getDay(src), api.getKey(src)]);
     const t = now();
     await api.importDay(today, { subject: "Test · " + sd.subject, salt: sd.salt, questions: sd.questions, openAt: t - 60000, revealAt: t + mins * 60000, test: true },
-      { answers: sk.answers, full: sk.full || sk.answers }, false);
+      { answers: sk.answers, full: sk.full || sk.answers });
     testCard(); dayCard(today);
   };
 }
@@ -263,9 +272,10 @@ async function daysCard(msg = "") {
         for (const q of d.questions) questions.push({ q: q.q, ...(await buildMatcher(q.answers, salt)) });
         const key = { answers: Object.fromEntries(d.questions.map((q, i) => [i, q.answers.map(a => a.split("|")[0].trim())])), full: Object.fromEntries(d.questions.map((q, i) => [i, q.answers])) };
         const day = { subject: d.subject, salt, questions, openAt: at(date, settings.openTime), revealAt: at(date, settings.revealTime) };
-        const keep = await api.countsExist(date);
-        await api.importDay(date, day, key, keep);
-        log.textContent += keep ? "saved (kept answers already given)\n" : "saved\n";
+        await api.importDay(date, day, key);
+        const already = await api.listPlays(date).catch(() => []);
+        if (already.length) await applyLists(date, day, d.questions.map(q => q.q), d.questions.map(q => q.answers));
+        log.textContent += already.length ? `saved (re-checked ${already.length} players' answers)\n` : "saved\n";
       }
       log.textContent += "Done.";
       daysCard(log.textContent); dayCard(viewDate);
@@ -274,18 +284,27 @@ async function daysCard(msg = "") {
 }
 
 // ---------------------------------------------------------------- class lists
+let rosterSchool = null;
 async function rostersCard() {
   const el = document.getElementById("rosters");
-  const sizes = await Promise.all(CLASSES.map(async c => [c, (await api.getRoster(c)).length]));
+  rosterSchool = schools.find(s => s.id === rosterSchool?.id) || schools[0];
+  const sch = rosterSchool;
+  const sizes = await Promise.all(sch.classes.map(async c => [c, (await api.getRoster(sch.id, c)).length]));
   el.innerHTML = `<h2>Class lists</h2>
-    <p>Upload the class list spreadsheets (report_${ROSTER_FILE_FIRST_NUMBER}.xlsx is ${CLASSES[0]}, report_${ROSTER_FILE_FIRST_NUMBER + 1}.xlsx is ${CLASSES[1]}, and so on). Uploading a class again replaces its list.</p>
-    <div class="row"><input type="file" id="rf" multiple accept=".xlsx,.xls,.csv"></div><div id="rprev"></div>
-    <p>${sizes.map(([c, n]) => `<span class="pill">${c}: ${n}</span>`).join(" ")}</p>`;
+    <div class="row"><label>School <select id="rsch">${schools.map(s => `<option value="${esc(s.id)}" ${s.id === sch.id ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select></label></div>
+    <p>Click a class to see, change, add or remove names (one per line). Students see the names exactly as written here.</p>
+    <div class="row">${sizes.map(([c, n]) => `<button class="sbtn ${n ? "light" : "coral"}" data-cls="${esc(c)}">${esc(c)} · ${n}</button>`).join("")}</div>
+    <div id="redit"></div>
+    <details><summary>Upload spreadsheets instead</summary>
+      <p>One .xlsx file per class, with the names in a column called "Name"${sch.id === "rpi" ? ` (report_${ROSTER_FILE_FIRST_NUMBER}.xlsx is 1A, report_${ROSTER_FILE_FIRST_NUMBER + 1}.xlsx is 1B, and so on)` : ""}. Uploading a class again replaces its list.</p>
+      <div class="row"><input type="file" id="rf" multiple accept=".xlsx,.xls,.csv"></div><div id="rprev"></div></details>`;
+  document.getElementById("rsch").onchange = e => { rosterSchool = schools.find(s => s.id === e.target.value); rostersCard(); };
+  el.querySelectorAll("[data-cls]").forEach(b => b.onclick = () => rosterEditor(sch, b.dataset.cls));
   document.getElementById("rf").onchange = async e => {
     const found = [];
     for (const f of e.target.files) {
       const m = f.name.match(/report_(\d+)/i);
-      const guess = m ? CLASSES[Number(m[1]) - ROSTER_FILE_FIRST_NUMBER] : CLASSES.find(c => f.name.toUpperCase().includes(c));
+      const guess = m && sch.id === "rpi" ? sch.classes[Number(m[1]) - ROSTER_FILE_FIRST_NUMBER] : sch.classes.find(c => new RegExp(`(^|[^A-Z0-9])${c}([^A-Z0-9]|$)`, "i").test(f.name));
       const wb = /\.csv$/i.test(f.name) ? window.XLSX.read(await f.text(), { type: "string" }) : window.XLSX.read(await f.arrayBuffer());
       const rows = window.XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1 });
       const hdr = (rows[0] || []).map(x => String(x || "").toLowerCase());
@@ -295,16 +314,78 @@ async function rostersCard() {
       found.push({ file: f.name, cls: guess || "", names });
     }
     document.getElementById("rprev").innerHTML = `<table><thead><tr><th>File</th><th>Class</th><th>Students</th></tr></thead><tbody>
-      ${found.map((x, i) => `<tr><td>${esc(x.file)}</td><td><select data-i="${i}">${["", ...CLASSES].map(c => `<option ${c === x.cls ? "selected" : ""}>${c}</option>`).join("")}</select></td>
+      ${found.map((x, i) => `<tr><td>${esc(x.file)}</td><td><select data-i="${i}">${["", ...sch.classes].map(c => `<option ${c === x.cls ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></td>
       <td>${x.names.length}: ${esc(x.names.slice(0, 3).join(", "))}…</td></tr>`).join("")}</tbody></table>
       <div class="row"><button class="sbtn coral" id="rsave">Save class lists</button></div><p class="log" id="rlog"></p>`;
     document.querySelectorAll("#rprev select").forEach(s => s.onchange = () => found[s.dataset.i].cls = s.value);
     document.getElementById("rsave").onclick = async ev => {
       ev.target.disabled = true;
-      for (const x of found) if (x.cls && x.names.length) { await api.saveRoster(x.cls, x.names); document.getElementById("rlog").textContent += `${x.cls}: ${x.names.length} saved\n`; }
+      for (const x of found) if (x.cls && x.names.length) { await api.saveRoster(sch.id, x.cls, x.names); document.getElementById("rlog").textContent += `${x.cls}: ${x.names.length} saved\n`; }
       rostersCard();
     };
   };
+}
+
+async function rosterEditor(sch, cls) {
+  const box = document.getElementById("redit");
+  const names = await api.getRoster(sch.id, cls);
+  box.innerHTML = `<h3>${esc(sch.short || sch.name)} · ${esc(cls)}</h3>
+    <label>Names, one per line (you can paste a column from a spreadsheet)
+      <textarea id="rnames" rows="14" style="width:100%;font:15px/1.5 inherit">${esc(names.join("\n"))}</textarea></label>
+    <div class="row"><button class="sbtn coral" id="rok">Save ${esc(cls)}</button><button class="sbtn light" id="rno">Close</button><span class="log" id="rcount"></span></div>`;
+  const ta = document.getElementById("rnames"), cnt = document.getElementById("rcount");
+  const clean = () => [...new Set(ta.value.split("\n").map(x => x.trim().replace(/\s+/g, " ")).filter(Boolean))];
+  const upd = () => cnt.textContent = `${clean().length} names`;
+  ta.oninput = upd; upd();
+  document.getElementById("rno").onclick = () => box.innerHTML = "";
+  document.getElementById("rok").onclick = async e => {
+    e.target.disabled = true;
+    await api.saveRoster(sch.id, cls, clean());
+    await rostersCard();
+    rosterEditor(sch, cls);
+  };
+  ta.focus();
+}
+
+// ---------------------------------------------------------------- schools
+function schoolsCard() {
+  const el = document.getElementById("schools");
+  const base = location.href.replace(/admin\.html.*$/, "");
+  el.innerHTML = `<h2>Schools</h2>
+    <p>Each school has its own classes, class lists, Staff team and TV link. Everyone answers the same questions, and rarity counts all schools together.</p>
+    <div class="scroll"><table><thead><tr><th>School</th><th>Short name (TV)</th><th>Classes (comma separated)</th><th>Links</th><th></th></tr></thead><tbody>
+    ${schools.map((s, i) => `<tr><td><input type="text" data-f="name" data-i="${i}" value="${esc(s.name)}" size="34"><br><span class="log">id: ${esc(s.id)}</span></td>
+      <td><input type="text" data-f="short" data-i="${i}" value="${esc(s.short || "")}" size="16"></td>
+      <td><input type="text" data-f="classes" data-i="${i}" value="${esc(s.classes.join(", "))}" size="30"></td>
+      <td class="log">TV app URL:<br><code>${esc(base)}tv.html?school=${esc(s.id)}</code><br>Phone link:<br><code>${esc(base)}?s=${esc(s.id)}</code></td>
+      <td>${schools.length > 1 ? `<button class="sbtn light" data-rm="${i}">Remove</button>` : ""}</td></tr>`).join("")}
+    </tbody></table></div>
+    <div class="row"><button class="sbtn" id="ssch">Save schools</button><button class="sbtn light" id="addsch">Add a school</button></div>
+    <p class="log" id="schlog"></p>`;
+  const read = () => schools.map((s, i) => ({
+    ...s,
+    name: el.querySelector(`[data-f="name"][data-i="${i}"]`).value.trim() || s.name,
+    short: el.querySelector(`[data-f="short"][data-i="${i}"]`).value.trim(),
+    classes: [...new Set(el.querySelector(`[data-f="classes"][data-i="${i}"]`).value.split(",").map(x => x.trim().toUpperCase()).filter(Boolean))]
+  }));
+  document.getElementById("ssch").onclick = async () => {
+    schools = read();
+    await api.saveSchools(schools);
+    schoolsCard(); rostersCard();
+    document.getElementById("schlog").textContent = "Saved.";
+  };
+  document.getElementById("addsch").onclick = () => {
+    schools = read();
+    const name = "New school";
+    let id = "s" + (schools.length + 1); while (schools.some(s => s.id === id)) id += "x";
+    schools.push({ id, name, short: "", classes: ["1A", "1B"] });
+    schoolsCard();
+    document.getElementById("schlog").textContent = "Fill in the new school and click Save schools.";
+  };
+  el.querySelectorAll("[data-rm]").forEach(b => b.onclick = () => {
+    b.textContent = "Click again to remove"; b.classList.add("coral");
+    b.onclick = async () => { schools = read().filter((s, i) => i !== Number(b.dataset.rm)); await api.saveSchools(schools); schoolsCard(); rostersCard(); };
+  });
 }
 
 // ---------------------------------------------------------------- settings

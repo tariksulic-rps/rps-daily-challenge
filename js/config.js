@@ -13,12 +13,18 @@ export const FIREBASE = {
 export const GAME_NAME = "RP Summit";
 export const SCHOOL = "Richmond Park International Secondary School";
 
-// Teams. "Staff" has no name list: teachers type their own name.
-export const CLASSES = ["1A", "1B", "1C", "2A", "2B", "2C", "3A", "3B", "3C", "4A", "4B", "4C"];
+// Schools and their classes. This is only the starting list: schools and classes are edited on the admin page.
+// Every school also gets a "Staff" team (no name list: teachers type their own name).
+export const DEFAULT_SCHOOLS = [
+  { id: "rpi", name: "Richmond Park International Secondary School", short: "RP International",
+    classes: ["1A", "1B", "1C", "2A", "2B", "2C", "3A", "3B", "3C", "4A", "4B", "4C"] },
+  { id: "rpc", name: "Richmond Park College", short: "RP College",
+    classes: ["1A", "1B", "2A", "2B", "3A", "3B", "4A", "4B"] }
+];
 export const STAFF = "Staff";
-export const TEAMS = [...CLASSES, STAFF];
+export const teamsOf = school => [...(school?.classes || []), STAFF];
 
-// Class-list files exported as report_57.xlsx ... report_68.xlsx: 57 is 1A, 58 is 1B and so on.
+// Richmond Park International class-list files: report_57.xlsx is 1A, report_58.xlsx is 1B … report_68.xlsx is 4C.
 export const ROSTER_FILE_FIRST_NUMBER = 57;
 
 export const QUESTIONS_PER_DAY = 5;

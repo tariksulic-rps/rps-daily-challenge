@@ -1,12 +1,20 @@
 // Data layer. Talks to Firebase, or to a pretend in-browser database when the page is opened with ?mock=1
 // (handy for trying the game without touching the real data).
-import { FIREBASE, DEFAULT_TIMES } from "./config.js";
+//
+// Scoreboards: while students play, every answer is also written into ONE scoreboard record per school per day
+// (counts/<date>_<school>: how often each answer was given + each player's answers). At lunch every phone and TV
+// reads only those few records and works out the rankings itself, so 1,000 players stay well inside the free plan.
+import { FIREBASE, DEFAULT_TIMES, DEFAULT_SCHOOLS } from "./config.js";
 import { slug, now } from "./common.js";
 
 const params = new URLSearchParams(location.search);
 if (params.has("mock")) sessionStorage.setItem("rps-mock", params.get("mock"));
 export const MOCK = sessionStorage.getItem("rps-mock") === "1";
-const playId = (date, cls, name) => `${date}_${cls}_${slug(name)}`;
+export const playId = (date, school, cls, name) => `${date}_${school}_${slug(cls)}_${slug(name)}`;
+export const boardKey = (cls, name) => `${slug(cls)}~${slug(name)}`;
+const shardId = (date, school) => `${date}_${school}`;
+// Richmond Park International's class lists were saved before schools existed (rosters/1A …)
+const LEGACY_SCHOOL = "rpi";
 
 export class BackendError extends Error { constructor(code, msg) { super(msg || code); this.code = code; } }
 
@@ -15,7 +23,7 @@ export class BackendError extends Error { constructor(code, msg) { super(msg || 
 // =====================================================================
 function firebaseBackend() {
   const SDK = params.get("sdk") || "https://www.gstatic.com/firebasejs/10.12.2/";
-  let A, F, auth, db, user = null;
+  let A, F, auth, db, user = null, schoolsCache = null;
 
   async function init({ anonymous = true } = {}) {
     const [appM, authM, fsM] = await Promise.all([
@@ -40,31 +48,39 @@ function firebaseBackend() {
     try { const s = await F.getDoc(d(...p)); return s.exists() ? s.data() : null; }
     catch (e) { if (e.code === "permission-denied") return undefined; throw e; }
   }
-
-  return {
+  const api = {
     init, me,
     async getSettings() { return { ...DEFAULT_TIMES, ...(await get("settings", "main") || {}) }; },
+    async getSchools() {
+      if (!schoolsCache) schoolsCache = (await get("settings", "schools"))?.list || DEFAULT_SCHOOLS;
+      return schoolsCache;
+    },
     async getDay(date) {
       const x = await get("days", date);
       if (x === undefined) return { locked: true };
       return x && { ...x, openAt: ms(x.openAt), revealAt: ms(x.revealAt) };
     },
-    async getRoster(cls) { return (await get("rosters", cls))?.names || []; },
-    async listLocks(date, cls) {
-      const q = F.query(F.collection(db, "locks"), F.where("date", "==", date), F.where("cls", "==", cls));
+    async getRoster(school, cls) {
+      const r = await get("rosters", `${school}_${cls}`);
+      if (r) return r.names || [];
+      if (school === LEGACY_SCHOOL) return (await get("rosters", cls))?.names || [];
+      return [];
+    },
+    async listLocks(date, school, cls) {
+      const q = F.query(F.collection(db, "locks"), F.where("date", "==", date), F.where("school", "==", school), F.where("cls", "==", cls));
       return (await F.getDocs(q)).docs.map(x => x.data());
     },
     watchLocks(date, cb) {
       const q = F.query(F.collection(db, "locks"), F.where("date", "==", date));
-      return F.onSnapshot(q, s => cb(s.docs.map(x => ({ ...x.data(), at: ms(x.data().at) || now() }))), () => cb(null));
+      return F.onSnapshot(q, s => cb(s.docs.map(x => ({ school: LEGACY_SCHOOL, ...x.data(), at: ms(x.data().at) || now() }))), () => cb(null));
     },
-    async startPlay(date, cls, name) {
-      const id = playId(date, cls, name);
+    async startPlay(date, school, cls, name) {
+      const id = playId(date, school, cls, name);
       const b = F.writeBatch(db);
       const t = F.serverTimestamp();
       b.set(d("devlocks", `${date}_${user.uid}`), { date, at: t });
-      b.set(d("locks", id), { date, cls, name, at: t });
-      b.set(d("plays", id), { date, cls, name, uid: user.uid, answers: [], done: false, at: t });
+      b.set(d("locks", id), { date, school, cls, name, at: t });
+      b.set(d("plays", id), { date, school, cls, name, uid: user.uid, answers: [], done: false, at: t });
       try { await b.commit(); return id; }
       catch (e) {
         if (e.code !== "permission-denied") throw e;
@@ -72,15 +88,24 @@ function firebaseBackend() {
         throw new BackendError("device");
       }
     },
-    async saveAnswer(id, date, qi, ans, answers, done) {
+    async saveAnswer(p, qi, ans, answers, done) {
       const b = F.writeBatch(db);
-      b.update(d("plays", id), { answers, done });
-      const inc = { [`n.${qi}`]: F.increment(1) };
-      if (ans.ci >= 0) inc[`c.${qi}.${ans.ci}`] = F.increment(1);
-      b.update(d("counts", date), inc);
+      b.update(d("plays", p.id), { answers, done });
+      const entry = { n: p.name, k: p.cls, a: answers.map(x => x ? x.ci : -1), t: Math.round(answers.reduce((s, x) => s + (x?.s || 0), 0) * 10) / 10 };
+      const data = { date: p.date, n: { [qi]: F.increment(1) }, b: { [boardKey(p.cls, p.name)]: entry } };
+      if (ans.ci >= 0) data.c = { [qi]: { [ans.ci]: F.increment(1) } };
+      b.set(d("counts", shardId(p.date, p.school)), data, { merge: true });
       await b.commit();
     },
-    async getCounts(date) { return await get("counts", date) || null; },
+    // every school's scoreboard for a day (+ the old single counter of days before schools existed)
+    async getBoards(date) {
+      const schools = await api.getSchools();
+      const docs = await Promise.all([...schools.map(s => get("counts", shardId(date, s.id))), get("counts", date)]);
+      return {
+        shards: schools.map((s, i) => ({ school: s.id, ...(docs[i] || {}) })),
+        legacy: docs[schools.length] ? { n: docs[schools.length].n || {}, c: docs[schools.length].c || {} } : null
+      };
+    },
     async getKey(date) { return await get("keys", date) || null; },
     async listPlays(date) {
       const q = F.query(F.collection(db, "plays"), F.where("date", "==", date));
@@ -99,31 +124,29 @@ function firebaseBackend() {
     },
     async addAdmin(uid, note) { await F.setDoc(d("admins", uid), { email: note || "" }); },
     async saveSettings(s) { await F.setDoc(d("settings", "main"), s); },
-    async saveRoster(cls, names) { await F.setDoc(d("rosters", cls), { names }); },
-    async importDay(date, day, key, keepCounts) {
+    async saveSchools(list) { await F.setDoc(d("settings", "schools"), { list }); schoolsCache = list; },
+    async saveRoster(school, cls, names) { await F.setDoc(d("rosters", `${school}_${cls}`), { names }); },
+    async importDay(date, day, key) {
       const T = F.Timestamp.fromMillis;
       const b = F.writeBatch(db);
       b.set(d("days", date), { ...day, openAt: T(day.openAt), revealAt: T(day.revealAt) });
       b.set(d("keys", date), { ...key, revealAt: T(day.revealAt) });
-      if (keepCounts) b.update(d("counts", date), { revealAt: T(day.revealAt) });
-      else b.set(d("counts", date), { revealAt: T(day.revealAt), n: {}, c: {} });
       await b.commit();
     },
-    async countsExist(date) { return !!(await get("counts", date)); },
-    // admin: replace one day's questions/answer lists, fix players' answers and recount
-    async saveAnswerLists(date, questions, key, plays, counts) {
+    // admin: replace one day's questions/answer lists, fix players' answers and rewrite the scoreboards
+    async saveAnswerLists(date, questions, key, plays, boards) {
       const b = F.writeBatch(db);
       b.update(d("days", date), { questions });
       b.set(d("keys", date), key, { merge: true });
       for (const p of plays) b.update(d("plays", p.id), { answers: p.answers });
-      if (counts) b.update(d("counts", date), { n: counts.n, c: counts.c });
+      for (const [school, s] of Object.entries(boards.shards || {})) b.set(d("counts", shardId(date, school)), { date, ...s });
+      if (boards.legacy) b.update(d("counts", date), boards.legacy);
       await b.commit();
     },
     async updateTimes(date, openAt, revealAt) {
       const T = F.Timestamp.fromMillis, b = F.writeBatch(db);
       b.update(d("days", date), { openAt: T(openAt), revealAt: T(revealAt) });
       b.update(d("keys", date), { revealAt: T(revealAt) });
-      b.update(d("counts", date), { revealAt: T(revealAt) });
       await b.commit();
     },
     async listDays() {
@@ -132,21 +155,26 @@ function firebaseBackend() {
     async deleteDay(date) {
       const b = F.writeBatch(db);
       ["days", "keys", "counts"].forEach(c => b.delete(d(c, date)));
+      for (const s of await api.getSchools()) b.delete(d("counts", shardId(date, s.id)));
       await b.commit();
     },
     async resetPlay(p) {
       const b = F.writeBatch(db);
       b.delete(d("plays", p.id)); b.delete(d("locks", p.id)); b.delete(d("devlocks", `${p.date}_${p.uid}`));
-      const dec = {};
+      const args = [];
       (p.answers || []).forEach((a, qi) => {
         if (!a) return;
-        dec[`n.${qi}`] = F.increment(-1);
-        if (a.ci >= 0) dec[`c.${qi}.${a.ci}`] = F.increment(-1);
+        args.push(new F.FieldPath("n", String(qi)), F.increment(-1));
+        if (a.ci >= 0) args.push(new F.FieldPath("c", String(qi), String(a.ci)), F.increment(-1));
       });
-      if (Object.keys(dec).length) b.update(d("counts", p.date), dec);
+      if (p.school) {
+        const ref = d("counts", shardId(p.date, p.school));
+        if (await get("counts", shardId(p.date, p.school))) b.update(ref, new F.FieldPath("b", boardKey(p.cls, p.name)), F.deleteField(), ...args);
+      } else if (args.length && await get("counts", p.date)) b.update(d("counts", p.date), ...args);
       await b.commit();
     }
   };
+  return api;
 }
 
 // =====================================================================
@@ -164,89 +192,101 @@ function mockBackend() {
   let admin = sessionStorage.getItem("rps-mock-admin") === "1";
   const wait = () => new Promise(r => setTimeout(r, 60));
   const revealed = date => { const day = col(load(), "days")[date]; return day && now() >= day.revealAt; };
+  const schoolsOf = db => db.settings?.schools?.list || DEFAULT_SCHOOLS;
 
-  return {
-    async init() { await wait(); return this.me(); },
+  const api = {
+    async init() { await wait(); return api.me(); },
     me() { return { uid, email: admin ? "admin@example.com" : "", anonymous: !admin }; },
     async getSettings() { return { ...DEFAULT_TIMES, ...(load().settings?.main || {}) }; },
+    async getSchools() { return schoolsOf(load()); },
     async getDay(date) {
       await wait(); const x = col(load(), "days")[date];
       if (!x) return null;
       if (!admin && now() < x.openAt) return { locked: true };
       return x;
     },
-    async getRoster(cls) { return col(load(), "rosters")[cls]?.names || []; },
-    async listLocks(date, cls) { return Object.values(col(load(), "locks")).filter(l => l.date === date && l.cls === cls); },
+    async getRoster(school, cls) {
+      const r = col(load(), "rosters");
+      return (r[`${school}_${cls}`] || (school === LEGACY_SCHOOL ? r[cls] : null))?.names || [];
+    },
+    async listLocks(date, school, cls) { return Object.values(col(load(), "locks")).filter(l => l.date === date && l.school === school && l.cls === cls); },
     watchLocks(date, cb) {
       const fire = () => cb(Object.values(col(load(), "locks")).filter(l => l.date === date));
       fire(); const t = setInterval(fire, 1500);
       return () => clearInterval(t);
     },
-    async startPlay(date, cls, name) {
+    async startPlay(date, school, cls, name) {
       await wait();
-      const db = load(), id = playId(date, cls, name), day = col(db, "days")[date];
+      const db = load(), id = playId(date, school, cls, name), day = col(db, "days")[date];
       if (!day || now() < day.openAt || now() >= day.revealAt) throw new BackendError("device");
       if (col(db, "devlocks")[`${date}_${uid}`]) throw new BackendError("device");
       if (col(db, "locks")[id]) throw new BackendError("taken");
       col(db, "devlocks")[`${date}_${uid}`] = { date };
-      col(db, "locks")[id] = { date, cls, name, at: now() };
-      col(db, "plays")[id] = { date, cls, name, uid, answers: [], done: false };
+      col(db, "locks")[id] = { date, school, cls, name, at: now() };
+      col(db, "plays")[id] = { date, school, cls, name, uid, answers: [], done: false };
       save(db); return id;
     },
-    async saveAnswer(id, date, qi, ans, answers, done) {
+    async saveAnswer(p, qi, ans, answers, done) {
       await wait();
-      const db = load(), p = col(db, "plays")[id];
-      if (!p || p.uid !== uid || p.done) throw new BackendError("denied");
-      p.answers = answers; p.done = done;
-      const c = col(db, "counts")[date];
-      c.n[qi] = (c.n[qi] || 0) + 1;
-      if (ans.ci >= 0) { c.c[qi] ||= {}; c.c[qi][ans.ci] = (c.c[qi][ans.ci] || 0) + 1; }
+      const db = load(), pl = col(db, "plays")[p.id];
+      if (!pl || pl.uid !== uid || pl.done) throw new BackendError("denied");
+      pl.answers = answers; pl.done = done;
+      const sh = col(db, "counts")[shardId(p.date, p.school)] ||= { date: p.date, n: {}, c: {}, b: {} };
+      sh.n[qi] = (sh.n[qi] || 0) + 1;
+      if (ans.ci >= 0) { sh.c[qi] ||= {}; sh.c[qi][ans.ci] = (sh.c[qi][ans.ci] || 0) + 1; }
+      sh.b[boardKey(p.cls, p.name)] = { n: p.name, k: p.cls, a: answers.map(x => x ? x.ci : -1), t: Math.round(answers.reduce((s, x) => s + (x?.s || 0), 0) * 10) / 10 };
       save(db);
     },
-    async getCounts(date) { return admin || revealed(date) ? col(load(), "counts")[date] || null : undefined; },
+    async getBoards(date) {
+      const db = load();
+      if (!admin && !revealed(date)) return { shards: schoolsOf(db).map(s => ({ school: s.id })), legacy: null };
+      const c = col(db, "counts");
+      return { shards: schoolsOf(db).map(s => ({ school: s.id, ...(c[shardId(date, s.id)] || {}) })), legacy: c[date] ? { n: c[date].n, c: c[date].c } : null };
+    },
     async getKey(date) { return admin || revealed(date) ? col(load(), "keys")[date] || null : undefined; },
     async listPlays(date) {
       if (!admin && !revealed(date)) throw new BackendError("denied");
       return Object.entries(col(load(), "plays")).filter(([, p]) => p.date === date).map(([id, p]) => ({ id, ...p }));
     },
-    async signIn() { admin = true; sessionStorage.setItem("rps-mock-admin", "1"); return this.me(); },
+    async signIn() { admin = true; sessionStorage.setItem("rps-mock-admin", "1"); return api.me(); },
     async signOut() { admin = false; sessionStorage.removeItem("rps-mock-admin"); },
     async isAdmin() { return admin && !!col(load(), "admins")[uid]; },
     async ownerExists() { return !!load().meta?.owner; },
     async claimOwner() { const db = load(); col(db, "meta").owner = { uid }; col(db, "admins")[uid] = {}; save(db); },
     async addAdmin(u) { const db = load(); col(db, "admins")[u] = {}; save(db); },
     async saveSettings(s) { const db = load(); col(db, "settings").main = s; save(db); },
-    async saveRoster(cls, names) { const db = load(); col(db, "rosters")[cls] = { names }; save(db); },
-    async importDay(date, day, key, keepCounts) {
-      const db = load();
-      col(db, "days")[date] = day; col(db, "keys")[date] = key;
-      if (keepCounts) col(db, "counts")[date].revealAt = day.revealAt;
-      else col(db, "counts")[date] = { revealAt: day.revealAt, n: {}, c: {} };
-      save(db);
-    },
-    async countsExist(date) { return !!col(load(), "counts")[date]; },
-    async saveAnswerLists(date, questions, key, plays, counts) {
+    async saveSchools(list) { const db = load(); col(db, "settings").schools = { list }; save(db); },
+    async saveRoster(school, cls, names) { const db = load(); col(db, "rosters")[`${school}_${cls}`] = { names }; save(db); },
+    async importDay(date, day, key) { const db = load(); col(db, "days")[date] = day; col(db, "keys")[date] = key; save(db); },
+    async saveAnswerLists(date, questions, key, plays, boards) {
       const db = load();
       col(db, "days")[date].questions = questions;
       Object.assign(col(db, "keys")[date], key);
       for (const p of plays) col(db, "plays")[p.id].answers = p.answers;
-      if (counts) Object.assign(col(db, "counts")[date], { n: counts.n, c: counts.c });
+      for (const [school, s] of Object.entries(boards.shards || {})) col(db, "counts")[shardId(date, school)] = { date, ...s };
+      if (boards.legacy) Object.assign(col(db, "counts")[date], boards.legacy);
       save(db);
     },
-    async updateTimes(date, openAt, revealAt) {
-      const db = load(); Object.assign(col(db, "days")[date], { openAt, revealAt });
-      col(db, "counts")[date].revealAt = revealAt; save(db);
-    },
+    async updateTimes(date, openAt, revealAt) { const db = load(); Object.assign(col(db, "days")[date], { openAt, revealAt }); save(db); },
     async listDays() { return Object.entries(col(load(), "days")).map(([date, x]) => ({ date, ...x })); },
-    async deleteDay(date) { const db = load(); ["days", "keys", "counts"].forEach(c => delete col(db, c)[date]); save(db); },
+    async deleteDay(date) {
+      const db = load();
+      ["days", "keys", "counts"].forEach(c => delete col(db, c)[date]);
+      schoolsOf(db).forEach(s => delete col(db, "counts")[shardId(date, s.id)]);
+      save(db);
+    },
     async resetPlay(p) {
       const db = load();
       delete col(db, "plays")[p.id]; delete col(db, "locks")[p.id]; delete col(db, "devlocks")[`${p.date}_${p.uid}`];
-      const c = col(db, "counts")[p.date];
-      (p.answers || []).forEach((a, qi) => { if (!a) return; c.n[qi]--; if (a.ci >= 0) c.c[qi][a.ci]--; });
+      const c = col(db, "counts")[p.school ? shardId(p.date, p.school) : p.date];
+      if (c) {
+        (p.answers || []).forEach((a, qi) => { if (!a) return; c.n[qi]--; if (a.ci >= 0) c.c[qi][a.ci]--; });
+        if (c.b) delete c.b[boardKey(p.cls, p.name)];
+      }
       save(db);
     }
   };
+  return api;
 }
 
 export const api = MOCK ? mockBackend() : firebaseBackend();

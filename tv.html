@@ -55,6 +55,11 @@
   .top .who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
   .top .cl { color: var(--teal-4); } .top .m { text-align: right; font-weight: 700; color: var(--amber); }
   .top:first-of-type .who { color: var(--amber); }
+  .top.other .who { color: var(--teal-4); }
+  .school-row .sn { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .school-row { grid-template-columns: 1.4em 9.5em minmax(0, 1fr) 4.6em; }
+  .school-row.here .sn { color: var(--amber); }
+  .play .name .sch { font-size: .55em; color: var(--coral); }
   .qh { background: rgba(255,255,255,.07); border-radius: 1.4vmin; padding: 1vmin 1.4vmin; display: grid; gap: .3vmin; }
   .qh .qq { color: var(--teal-4); font-size: .85em; }
   .qh .line { display: flex; gap: .6em; flex-wrap: wrap; align-items: baseline; }
