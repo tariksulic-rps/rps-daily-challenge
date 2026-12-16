@@ -1,12 +1,13 @@
 import { STAFF, PLAY_URL, teamsOf } from "./config.js";
 import { now, dateStr, hhmm, at, esc, fmtM, mountainsSVG, niceDate, mergeCounts, rankPlayers, teamAverages } from "./common.js";
 import { api } from "./backend.js";
+import { confetti, sleep, calm } from "./fun.js";
 
 const $tv = document.getElementById("tv");
 const date = dateStr();
 let settings, day, mode = "", rosterSize = {}, stopLocks = null, rotate = null, refresh = null;
 // Each school's TV opens tv.html?school=<id> (the first school when missing).
-let schools = [], school = null, TEAMS = [];
+let schools = [], school = null, TEAMS = [], introDone = false;
 
 // Tell the school TV app (if we are inside it) whether there is anything to show.
 function status(m) {
@@ -112,6 +113,7 @@ async function revealView() {
     center("RP Summit", "Counting the answers…", "reveal"); return setTimeout(revealView, 15000);
   }
   const multi = schools.length > 1;
+  const intro = !introDone && !calm;   // the big countdown reveal, once per page load
   const short = id => { const x = schools.find(s => s.id === id); return x ? (x.short || x.name) : id; };
   const mine = players.filter(p => p.school === school.id);
   const avg = new Map(teamAverages(mine, p => p.cls).map(t => [t.key, t]));
@@ -129,7 +131,7 @@ async function revealView() {
   });
 
   const ranking = `<div class="col"><h2>${multi ? esc(short(school.id)) + " · classes" : "Class ranking"}</h2>${classes.map((c, i) => `
-    <div class="rank brow"><span class="pos">${i + 1}</span><span>${esc(c.t)}</span><span class="track"><span class="fill" style="display:block;width:${Math.round(c.avg / maxAvg * 100)}%"></span></span><span class="m">${c.n ? fmtM(c.avg) : "–"}</span></div>`).join("")}
+    <div class="rank brow ${intro ? "pending" : ""}"><span class="pos">${i + 1}</span><span>${esc(c.t)}</span><span class="track"><span class="fill" data-w="${Math.round(c.avg / maxAvg * 100)}" style="display:block;width:${intro ? 0 : Math.round(c.avg / maxAvg * 100)}%"></span></span><span class="m">${c.n ? fmtM(c.avg) : "–"}</span></div>`).join("")}
     <div class="lbl">Average height of each class's climbers</div></div>`;
   const topList = `<div class="col fade"><h2>Top climbers${multi ? " · all schools" : ""}</h2>${top.length ? top.map(p => `
     <div class="top ${p.school === school.id ? "" : "other"}"><span class="pos">${p.rank}</span><span class="who">${esc(p.name)}</span><span class="cl">${multi ? esc(short(p.school)) + " " : ""}${esc(p.cls)}</span><span class="m">${fmtM(p.metres)}</span></div>`).join("") : "<p>No climbers today.</p>"}
@@ -153,8 +155,30 @@ async function revealView() {
   const panels = multi && sch.length > 1 ? [topList, schoolsPanel, rare] : [topList, rare];
   let i = 0;
   const swap = () => { const el = document.getElementById("swap"); if (el) el.innerHTML = panels[i++ % panels.length]; };
+  clearInterval(rotate);
+  if (intro) {
+    introDone = true;
+    // Bars appear from last place to first, then a pause, then the winner with confetti.
+    const swapEl = document.getElementById("swap");
+    swapEl.innerHTML = `<div class="col drum"><div class="drumtxt" id="drum">The results are in…</div></div>`;
+    const rows = [...document.querySelectorAll(".cols > .col:first-child .rank")];
+    await sleep(1500);
+    for (let k = rows.length - 1; k >= 1; k--) {
+      rows[k].classList.remove("pending");
+      const f = rows[k].querySelector(".fill"); f.style.width = f.dataset.w + "%";
+      await sleep(rows[k].querySelector(".m").textContent === "–" ? 250 : 650);
+    }
+    const drum = document.getElementById("drum");
+    if (drum) { drum.textContent = `And the summit goes to…`; drum.classList.add("beat"); }
+    await sleep(2600);
+    const win = rows[0];
+    if (win) { win.classList.remove("pending"); win.classList.add("winner"); const f = win.querySelector(".fill"); f.style.width = f.dataset.w + "%"; }
+    if (drum && win) { drum.classList.remove("beat"); drum.innerHTML = `<span class="wname">${esc(win.children[1].textContent)}</span><span>${esc(win.querySelector(".m").textContent)}</span>`; }
+    confetti(6000, 260);
+    await sleep(6000);
+  }
   swap();
-  clearInterval(rotate); rotate = setInterval(swap, 12000);
+  rotate = setInterval(swap, 12000);
   // Scoreboards are a handful of records, so refreshing is cheap: every 3 minutes until the end of the day.
   clearTimeout(refresh);
   if (boards?.shards?.some(x => x.b)) refresh = setTimeout(revealView, 3 * 60000);

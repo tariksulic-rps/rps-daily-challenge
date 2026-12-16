@@ -1,6 +1,7 @@
 import { STAFF, SECONDS_PER_QUESTION, QUESTIONS_PER_DAY, TIERS, TOP_METRES } from "./config.js";
-import { now, dateStr, hhmm, norm, countdown, esc, matchAnswer, scorePlay, landmark, fmtM, mountainsSVG, tierIcon, mergeCounts, rankPlayers } from "./common.js";
+import { now, dateStr, hhmm, norm, niceDate, metres, countdown, esc, matchAnswer, scorePlay, landmark, fmtM, mountainsSVG, tierIcon, mergeCounts, rankPlayers } from "./common.js";
 import { api, boardKey } from "./backend.js";
+import { tween, trailPos, confetti, buzz, calm, markPlayed, streak, myStats, recordResult, shareCard, sharePicture } from "./fun.js";
 
 const $screen = document.getElementById("screen");
 const $hero = document.getElementById("hero");
@@ -55,6 +56,12 @@ function route() {
   home();
 }
 
+function streakLine() {
+  const st = streak(date), my = myStats();
+  if (!st && !my.best) return "";
+  return `<p class="streak">${st ? `<b>🔥 ${st} school day${st > 1 ? "s" : ""} in a row</b> – keep it going today!` : "Your streak starts again today!"}${my.best ? `<br>Your best climb: ${fmtM(my.best)}` : ""}</p>`;
+}
+
 function home() {
   show(`<span class="chip">Today · ${esc(day.subject)}</span>
     <h1>How rare is your answer?</h1>
@@ -63,6 +70,7 @@ function home() {
       <li><b>${SECONDS_PER_QUESTION}s</b><span>to type each answer</span></li>
       <li><b>↑</b><span>The fewer people who think of your answer, the higher you climb</span></li>
     </ul>
+    ${streakLine()}
     <button class="btn" id="go">Start climbing</button>
     <p class="muted">One climb per person and per phone. Results on the TV at ${esc(hhmm(day.revealAt))}.</p>`);
   document.getElementById("go").onclick = chooseStart;
@@ -141,6 +149,7 @@ function confirmWho(cls, name) {
     try {
       const id = await api.startPlay(date, school.id, cls, name);
       const s = { id, date, school: school.id, cls, name, answers: [], done: false, qi: 0 };
+      markPlayed(date);
       saveLocal(s);
       question(s);
     } catch (err) {
@@ -269,31 +278,110 @@ async function results(s) {
   }
   if (!counts) return show(`<h2>Results aren't ready yet</h2><p class="muted">Try again in a minute.</p>
     <button class="btn" onclick="location.reload()">Refresh</button>`, { small: true });
+
   const sc = scorePlay(s, counts);
-  const lm = landmark(sc.metres);
   const players = rankPlayers(boards, counts);
   const myKey = boardKey(s.cls, s.name), mySchool = s.school || "rpi";
   const mine = players.find(p => p.school === mySchool && p.key === myKey);
-  let standing = "";
+  const sch = schools.find(x => x.id === mySchool);
+  let pct = null, schoolRank = null, inSchool = [];
   if (mine && players.length > 1) {
-    const below = players.filter(p => p.total < mine.total).length;
-    const pct = Math.round(below / (players.length - 1) * 100);
-    const inSchool = players.filter(p => p.school === mySchool);
-    const schoolRank = inSchool.findIndex(p => p === mine) + 1;
-    const sch = schools.find(x => x.id === mySchool);
-    const multi = new Set(players.map(p => p.school)).size > 1;
-    standing = `<div class="standing">
+    pct = Math.round(players.filter(p => p.total < mine.total).length / (players.length - 1) * 100);
+    inSchool = players.filter(p => p.school === mySchool);
+    schoolRank = inSchool.indexOf(mine) + 1;
+  }
+  const eagles = sc.rows.filter(r => r.tier.id === "eagle").length;
+  const rec = recordResult(date, sc.metres, eagles);
+  const st = streak(date);
+  const SEEN = `rps-revealed-${date}`;
+  let seen = false; try { seen = localStorage.getItem(SEEN) === "1"; } catch {}
+
+  // answer cards start face down
+  const cards = day.questions.map((q, qi) => {
+    const a = s.answers[qi], r = sc.rows[qi], t = r.tier;
+    const canon = a && a.ci >= 0 && key?.answers?.[qi]?.[a.ci];
+    const why = t.id === "miss" ? (a?.t ? "Not on the answer list" : "No answer")
+      : t.id === "eagle" ? "Nobody else thought of it!" : `${r.count} climbers gave this answer`;
+    return `<li class="card t-${t.id}" data-q="${qi}"><span class="q">${esc(q.q)}</span>
+      <span class="a">${a?.t ? esc(a.t) : "<span class='muted'>no answer</span>"}${canon && norm(canon) !== norm(a.t) ? ` <span class="muted">(${esc(canon)})</span>` : ""}</span>
+      <span class="pts"><span class="hidden-pts">?</span><span class="shown-pts">+${t.points}</span></span>
+      <span class="why"><span class="badge">${tierIcon(t.id)} ${t.name}</span> · ${why}</span></li>`;
+  }).join("");
+  const multi = new Set(players.map(p => p.school)).size > 1;
+  const lm = landmark(sc.metres);
+  show(`<span class="chip">${esc(sch?.short || "")}${sch ? " · " : ""}${esc(s.cls)} · ${esc(day.subject)}</span><h1>${esc(s.name)}</h1>
+    <div class="stage" id="stage">${mountainsSVG(0, "", "xMidYMax meet")}
+      <div class="stagetxt"><span class="sub">You reached</span><span class="big" id="metres">0 m</span></div></div>
+    <ul class="answers reveal" id="cards">${cards}</ul>
+    <div class="revealbar" id="rbar"><button class="btn" id="next">Reveal answer 1</button><button class="link" id="all">Show all at once</button></div>
+    <div id="after" class="after" hidden>
+      <div class="total"><span class="sub">${sc.metres >= TOP_METRES ? "The top of Maglić, the highest peak in Bosnia and Herzegovina" : lm ? `Higher than ${lm.name} (${fmtM(lm.m)})` : "Keep climbing – Igman is at 1,502 m"}</span>
+        <span class="big">${fmtM(sc.metres)}</span><span class="sub">${sc.total} points${eagles ? ` · ${eagles} Eagle${eagles > 1 ? "s" : ""}` : ""}</span></div>
+      ${mine && players.length > 1 ? `<div class="standing">
         <div class="rankbig">#${mine.rank}<span> of ${players.length} climbers</span></div>
         <p>You climbed higher than <strong>${pct}%</strong> of players today.${multi ? `<br>#${schoolRank} of ${inSchool.length} at ${esc(sch?.short || sch?.name || "")}.` : ""}</p>
-        ${histogram(players.map(p => p.metres), mine.metres)}
-      </div>`;
-  }
-  show(`<span class="chip">${esc(s.cls)} · ${esc(day.subject)}</span><h1>${esc(s.name)}</h1>
-    <div class="total"><span class="sub">You reached</span><span class="big">${fmtM(sc.metres)}</span>
-      <span class="sub">${sc.metres >= TOP_METRES ? "The top of Maglić, the highest peak in Bosnia and Herzegovina" : lm ? `Higher than ${lm.name} (${fmtM(lm.m)})` : "Keep climbing – Igman is at 1,502 m"} · ${sc.total} points</span></div>
-    ${standing}
-    ${answerList(s, sc, key)}
-    <p class="muted">Class ranking and top climbers are on the TV. New subject tomorrow!</p>`, { climb: Math.min(1, sc.metres / TOP_METRES) });
+        ${histogram(players.map(p => p.metres), mine.metres)}</div>` : ""}
+      <div class="streak">${st > 1 ? `<b>🔥 ${st} school days in a row!</b> Come back tomorrow to keep it going.` : "🔥 Day 1 of your streak – climb again tomorrow!"}
+        ${rec.newBest ? `<br><b class="best">New personal best!</b>` : rec.best ? `<br>Your best: ${fmtM(rec.best)}` : ""}</div>
+      <button class="btn" id="share">Share my climb</button>
+      <div id="sharebox"></div>
+      <button class="link" id="replay">Replay my climb</button>
+      <p class="muted">Class ranking and top climbers are on the TV. New subject tomorrow!</p>
+    </div>`, { small: true });
+
+  const $m = document.getElementById("metres"), marker = document.querySelector("#stage .climber");
+  const moveTo = (fromM, toM, ms) => tween(fromM, toM, ms, v => {
+    $m.textContent = fmtM(Math.round(v));
+    const p = trailPos(Math.min(1, v / TOP_METRES));
+    marker?.setAttribute("transform", `translate(${p.x.toFixed(1)} ${p.y.toFixed(1)})`);
+  });
+  const lis = [...document.querySelectorAll("#cards .card")];
+  const pointsTo = i => sc.rows.slice(0, i + 1).reduce((a, r) => a + r.tier.points, 0);
+  let shown = -1;
+  const finish = (instant) => {
+    document.getElementById("rbar").hidden = true;
+    const after = document.getElementById("after");
+    after.hidden = false;
+    if (!instant) { after.classList.add("rise"); if (eagles || rec.newBest || sc.metres >= TOP_METRES) setTimeout(() => confetti(), 300); }
+    try { localStorage.setItem(SEEN, "1"); } catch {}
+  };
+  const revealOne = () => {
+    if (shown >= lis.length - 1) return;
+    shown++;
+    const li = lis[shown], tier = sc.rows[shown].tier;
+    li.classList.add("open");
+    if (tier.id === "eagle") { li.classList.add("eagle-pop"); buzz([60, 40, 90]); } else if (tier.points >= 65) buzz(30);
+    moveTo(metres(pointsTo(shown - 1)), metres(pointsTo(shown)), 900);
+    li.scrollIntoView({ behavior: calm ? "auto" : "smooth", block: "center" });
+    const btn = document.getElementById("next");
+    if (shown < lis.length - 1) btn.textContent = `Reveal answer ${shown + 2}`;
+    else { btn.disabled = true; setTimeout(() => finish(false), 1000); }
+  };
+  const showAll = (instant) => {
+    lis.forEach(li => li.classList.add("open"));
+    shown = lis.length - 1;
+    moveTo(instant ? sc.metres : 0, sc.metres, instant ? 0 : 1200);
+    finish(instant);
+  };
+  document.getElementById("next").onclick = revealOne;
+  lis.forEach((li, i) => li.onclick = () => { if (i === shown + 1) revealOne(); });
+  document.getElementById("all").onclick = () => showAll(false);
+  document.getElementById("replay").onclick = () => { try { localStorage.removeItem(SEEN); } catch {} results(s); };
+  document.getElementById("share").onclick = async e => {
+    e.target.disabled = true; e.target.textContent = "Making your picture…";
+    const canvas = await shareCard({
+      name: s.name, school: sch?.short || sch?.name || "", cls: s.cls, subject: day.subject,
+      dateLabel: niceDate(date).split(" ").slice(1).join(" "), metres: sc.metres, points: sc.total,
+      rank: mine?.rank, of: players.length, pct, tiers: sc.rows.map(r => r.tier)
+    });
+    const res = await sharePicture(canvas, `rp-summit-${date}.png`, `I climbed ${fmtM(sc.metres)} on RP Summit today!`);
+    e.target.disabled = false; e.target.textContent = "Share my climb";
+    if (typeof res === "string" && res.startsWith("blob:")) {
+      document.getElementById("sharebox").innerHTML = `<img class="sharepic" src="${res}" alt="Your RP Summit result picture">
+        <p class="muted">Press and hold the picture to save it, or <a href="${res}" download="rp-summit-${date}.png">download it</a>.</p>`;
+    }
+  };
+  if (seen) showAll(true);
 }
 
 // How everyone's heights spread out, with "you" marked: a little mountain of bars.
