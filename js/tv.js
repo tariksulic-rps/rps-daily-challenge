@@ -1,5 +1,5 @@
 import { TEAMS, STAFF, PLAY_URL } from "./config.js";
-import { now, dateStr, hhmm, esc, scorePlay, fmtM, mountainsSVG, niceDate } from "./common.js";
+import { now, dateStr, hhmm, at, esc, scorePlay, fmtM, mountainsSVG, niceDate } from "./common.js";
 import { api } from "./backend.js";
 
 const $tv = document.getElementById("tv");
@@ -134,7 +134,10 @@ async function revealView() {
   const swap = () => { const el = document.getElementById("swap"); if (el) el.innerHTML = (flip = !flip) ? topList : rare; };
   swap();
   clearInterval(rotate); rotate = setInterval(swap, 15000);
-  clearTimeout(refresh); refresh = setTimeout(revealView, 120000);
+  // Refresh only during the lunch takeover (every 5 minutes): each refresh reads every player's record,
+  // so refreshing all afternoon would use up the free daily Firebase reads.
+  clearTimeout(refresh);
+  if (now() < at(date, settings.endTime || "13:25")) refresh = setTimeout(revealView, 5 * 60000);
 }
 
 // a fresh start every night
