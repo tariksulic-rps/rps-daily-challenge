@@ -1,0 +1,24 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>selftest</title></head><body><pre id="o">running…</pre>
+<script type="module">
+import { api } from "./js/backend.js";
+import { mergeCounts, rankPlayers } from "./js/common.js";
+const o = document.getElementById("o"), log = x => o.textContent += "\n" + x;
+const D = "zz-selftest";
+try {
+  const me = await api.init(); log("anon: " + me.anonymous);
+  const id = await api.startPlay(D, "rpc", "1A", "Self Test"); log("startPlay ok " + id);
+  const p = { id, date: D, school: "rpc", cls: "1A", name: "Self Test" };
+  const a0 = { t: "Python", ci: 0, s: 3 };
+  await api.saveAnswer(p, 0, a0, [a0], false); log("saveAnswer 1 ok (creates scoreboard)");
+  const a1 = { t: "print", ci: 0, s: 4 };
+  await api.saveAnswer(p, 1, a1, [a0, a1], false); log("saveAnswer 2 ok (updates scoreboard)");
+  try { await api.startPlay(D, "rpc", "1A", "Self Test"); log("SECOND START ALLOWED (bad)"); } catch (e) { log("second start blocked ok: " + e.code); }
+  const b = await api.getBoards(D); log("boards before reveal readable? " + JSON.stringify(b.shards.map(s => Object.keys(s))));
+  log("waiting for reveal…");
+  const wait = Number(new URLSearchParams(location.search).get("w") || 0);
+  await new Promise(r => setTimeout(r, wait));
+  const b2 = await api.getBoards(D); const c = mergeCounts(b2);
+  log("after reveal n=" + JSON.stringify(c.n) + " players=" + rankPlayers(b2, c).length);
+} catch (e) { log("ERROR " + (e.code || "") + " " + e.message); }
+log("done");
+</script></body></html>
