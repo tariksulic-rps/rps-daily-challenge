@@ -343,15 +343,15 @@ function boardGaps(plays, boards, day) {
   const sh = Object.fromEntries((boards?.shards || []).map(x => [x.school, x]));
   if (!(boards?.shards || []).length) return [];
   const gaps = plays.filter(p => {
-    if (!p.school || !(p.answers || []).length) return false;
-    const e = sh[p.school]?.b?.[boardKey(p.cls, p.name)];
+    if (!(p.answers || []).length) return false;
+    const e = sh[p.school || "rpi"]?.b?.[boardKey(p.cls, p.name)];
     return !e || p.answers.some((a, qi) => a && (e.a || [])[qi] !== a.ci);
   });
   if (gaps.length) return gaps;
   // answer counts per question should match the number of players who answered it
   for (const sc of Object.keys(sh)) for (let qi = 0; qi < day.questions.length; qi++) {
-    const want = plays.filter(p => p.school === sc && p.answers?.[qi]).length;
-    if ((sh[sc].n?.[qi] || 0) !== want) return plays.filter(p => p.school === sc && p.answers?.[qi]).slice(0, 1).map(p => ({ ...p, name: `answer counts for Q${qi + 1}` }));
+    const want = plays.filter(p => (p.school || "rpi") === sc && p.answers?.[qi]).length;
+    if ((sh[sc].n?.[qi] || 0) !== want) return plays.filter(p => (p.school || "rpi") === sc && p.answers?.[qi]).slice(0, 1).map(p => ({ ...p, name: `answer counts for Q${qi + 1}` }));
   }
   return [];
 }
@@ -371,14 +371,17 @@ async function applyLists(date, day, texts, full) {
     plays = again;
   }
   const { changed, shards, legacy, hasLegacy } = res;
-  await api.saveAnswerLists(date, questions, key, changed, { shards, legacy: hasLegacy ? legacy : null });
+  const oldCounter = (await api.getBoards(date)).legacy;
+  await api.saveAnswerLists(date, questions, key, changed, { shards, legacy: oldCounter ? legacy : null });
 }
 
 async function rebuild(plays, questions, day) {
   const changed = [], shards = {}, legacy = { n: {}, c: {} };
   let hasLegacy = false;
   for (const p of plays) {
-    const sh = p.school ? (shards[p.school] ||= { n: {}, c: {}, b: {} }) : (hasLegacy = true, legacy);
+    // plays saved by the old version of the game have no school: they are RP International's
+    if (!p.school) hasLegacy = true;
+    const sh = (shards[p.school || "rpi"] ||= { n: {}, c: {}, b: {} });
     const { n, c } = sh;
     let dirty = false;
     const answers = [];
@@ -396,7 +399,7 @@ async function rebuild(plays, questions, day) {
       if (best.ci >= 0) { c[qi] ||= {}; c[qi][best.ci] = (c[qi][best.ci] || 0) + 1; }
     }
     if (dirty) changed.push({ id: p.id, answers });
-    if (p.school && answers.length) sh.b[boardKey(p.cls, p.name)] = { n: p.name, k: p.cls, a: answers.map(x => x ? x.ci : -1), t: Math.round(answers.reduce((s, x) => s + (x?.s || 0), 0) * 10) / 10 };
+    if (answers.length) sh.b[boardKey(p.cls, p.name)] = { n: p.name, k: p.cls, a: answers.map(x => x ? x.ci : -1), t: Math.round(answers.reduce((s, x) => s + (x?.s || 0), 0) * 10) / 10 };
   }
   return { changed, shards, legacy, hasLegacy };
 }
