@@ -83,34 +83,37 @@ export async function buildMatcher(answers, salt) {
 
 // Returns the answer number, or -1 if it is not on the list.
 // Forgiving on purpose: ignores capitals, accents, spaces, "the/a/an", singular vs plural,
-// one wrong letter in words of 5+ letters and two in words of 8+ letters.
-export async function matchAnswer(q, salt, text) {
+// one wrong letter in words of 5+ letters, and two to three in words of 7+ letters (most letters right).
+export async function matchAnswer(q, salt, text) { return (await matchAnswerInfo(q, salt, text)).ci; }
+// Same, but also says whether the spelling was forgiven (close: true).
+export async function matchAnswerInfo(q, salt, text) {
   const n = norm(text);
-  if (!n) return -1;
+  if (!n) return { ci: -1 };
   const H = {}; const h = async x => H[x] ??= await sha(salt + x);
   const forms = [n];
   if (n.length > 3 && !/^[0-9]+$/.test(n)) {
     if (n.endsWith("es")) forms.push(n.slice(0, -2));
     if (n.endsWith("s")) forms.push(n.slice(0, -1)); else forms.push(n + "s");
   }
-  for (const v of forms) { const k = await h(v); if (q.e[k] !== undefined) return q.e[k]; }
-  if (!fuzzyOk(n)) return -1;
+  for (const v of forms) { const k = await h(v); if (q.e[k] !== undefined) return { ci: q.e[k], close: false }; }
+  if (!fuzzyOk(n)) return { ci: -1 };
   for (const v of forms) {
     const k = await h(v);
-    if (q.f[k] !== undefined) return q.f[k];
+    if (q.f[k] !== undefined) return { ci: q.f[k], close: true };
     for (const d of deletions(v)) {
       const hd = await h(d);
-      if (q.e[hd] !== undefined && d.length >= 4) return q.e[hd];
-      if (q.f[hd] !== undefined) return q.f[hd];
+      if (q.e[hd] !== undefined && d.length >= 4) return { ci: q.e[hd], close: true };
+      if (q.f[hd] !== undefined) return { ci: q.f[hd], close: true };
     }
   }
-  if (n.length >= 8) {
+  if (n.length >= 7) {
     for (const d of deletions(n)) for (const d2 of deletions(d)) {
       const k = await h(d2);
-      if (q.f[k] !== undefined) return q.f[k];
+      if (q.f[k] !== undefined) return { ci: q.f[k], close: true };
+      if (d2.length >= 5 && q.e[k] !== undefined) return { ci: q.e[k], close: true };
     }
   }
-  return -1;
+  return { ci: -1 };
 }
 
 // ---------- scoring ----------

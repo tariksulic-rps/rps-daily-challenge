@@ -85,7 +85,7 @@ async function dayCard(date = viewDate) {
   const schoolRank = teamAverages(flat, p => p.school);
 
   el.innerHTML = `<h2>Results and answers</h2>
-    <div class="row">${pick}<button class="sbtn light" id="rf">Refresh</button>
+    <div class="row">${pick}<button class="sbtn light" id="dref">Refresh</button>
       <button class="sbtn light" id="edit">Edit questions and accepted answers</button></div>
     <p><strong>${esc(day.subject)}</strong>${day.test ? " <span class='pill'>test round</span>" : ""} · ${plays.length} climbers ·
       ${revealed ? "results are out" : "answers close at " + new Date(day.revealAt).toTimeString().slice(0, 5)}</p>
@@ -99,14 +99,14 @@ async function dayCard(date = viewDate) {
       <td>${p.sc ? fmtM(p.sc.metres) : ""}</td><td><button class="sbtn light" data-r="${i}">Let play again</button></td></tr>`).join("")}
     </tbody></table></div></details>`;
   document.getElementById("dsel").onchange = e => dayCard(e.target.value);
-  document.getElementById("rf").onclick = () => dayCard(date);
+  document.getElementById("dref").onclick = () => dayCard(date);
   document.getElementById("edit").onclick = () => editor(date, day, full);
   el.querySelectorAll("[data-r]").forEach(b => b.onclick = () => {
     const p = scored[b.dataset.r];
     b.textContent = "Click again to confirm"; b.classList.add("coral");
     b.onclick = async () => { b.disabled = true; await api.resetPlay(p); dayCard(date); };
   });
-  rejected(date, day, full, plays);
+  await rejected(date, day, full, plays);
 }
 
 // the full answer lines (with other spellings) for each question
@@ -115,25 +115,50 @@ function lists(day, key) {
 }
 
 // Answers students typed that were not accepted, so you can accept them with one click.
-function rejected(date, day, full, plays) {
+// how many single-letter changes turn a into b (for "closest answer" suggestions)
+function lev(a, b) {
+  const d = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = d[0]; d[0] = i;
+    for (let j = 1; j <= b.length; j++) { const t = d[j]; d[j] = Math.min(d[j] + 1, d[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1)); prev = t; }
+  }
+  return d[b.length];
+}
+function closest(text, lines) {
+  const n = norm(text); let best = -1, bd = Infinity;
+  lines.forEach((l, i) => l.split("|").forEach(x => { const d = lev(n, norm(x)); if (d < bd) { bd = d; best = i; } }));
+  return bd <= Math.max(2, Math.floor(n.length / 3)) ? best : -1;
+}
+
+async function rejected(date, day, full, plays) {
   const box = document.getElementById("rej");
+  box.innerHTML = `<p class="muted">Checking the answers that were not accepted…</p>`;
   const groups = day.questions.map(() => new Map());
-  plays.forEach(p => (p.answers || []).forEach((a, qi) => {
-    if (!a) return;
+  const accepted = new Map();   // answers that match the list now are left out
+  const ok = async (qi, n, t) => {
+    const k = qi + "|" + n;
+    if (!accepted.has(k)) accepted.set(k, (await matchAnswer(day.questions[qi], day.salt, t)) >= 0);
+    return accepted.get(k);
+  };
+  for (const p of plays) for (const [qi, a] of (p.answers || []).entries()) {
+    if (!a) continue;
     const seen = new Set();
-    [...(a.ci < 0 && a.t ? [a.t] : []), ...(a.x || [])].forEach(t => {
-      const n = norm(t); if (!n || seen.has(n)) return; seen.add(n);
+    for (const t of [...(a.ci < 0 && a.t ? [a.t] : []), ...(a.x || [])]) {
+      const n = norm(t); if (!n || seen.has(n)) continue; seen.add(n);
+      if (await ok(qi, n, t)) continue;
       const g = groups[qi].get(n) || { text: t, who: 0 }; g.who++; groups[qi].set(n, g);
-    });
-  }));
+    }
+  }
   const total = groups.reduce((a, g) => a + g.size, 0);
   if (!total) { box.innerHTML = plays.length ? `<p class="muted">No rejected answers on this day.</p>` : ""; return; }
+  const live = now() < day.revealAt;
   box.innerHTML = `<h3>Answers that were not accepted (${total})</h3>
-    <p class="muted">Accept one and every player who typed it gets the points, also after the results are out.</p>
+    <p class="muted">Accept one and every player who typed it gets the points, also after the results are out. The closest existing answer is already picked in the list when there is one.</p>
+    ${live ? `<p class="notice">Students are still playing. Accepting now works, but it's safest after ${new Date(day.revealAt).toTimeString().slice(0, 5)}, when answers close.</p>` : ""}
     ${groups.map((g, qi) => g.size ? `<p><strong>Q${qi + 1}. ${esc(day.questions[qi].q)}</strong></p>
       <div class="scroll"><table><tbody>${[...g.values()].sort((a, b) => b.who - a.who).map((r, i) => `<tr>
         <td>${esc(r.text)}</td><td>${r.who} ${r.who === 1 ? "player" : "players"}</td>
-        <td><select data-q="${qi}" data-i="${i}"><option value="-1">as a new answer</option>${full[qi].map((l, li) => `<option value="${li}">as a spelling of: ${esc(canonOf(l))}</option>`).join("")}</select></td>
+        <td><select data-q="${qi}" data-i="${i}">${(() => { const c = closest(r.text, full[qi]); return `<option value="-1">as a new answer</option>${full[qi].map((l, li) => `<option value="${li}" ${li === c ? "selected" : ""}>as a spelling of: ${esc(canonOf(l))}</option>`).join("")}`; })()}</select></td>
         <td><button class="sbtn" data-acc="${qi}|${i}">Accept</button></td></tr>`).join("")}</tbody></table></div>` : "").join("")}`;
   box.querySelectorAll("[data-acc]").forEach(b => b.onclick = async () => {
     const [qi, i] = b.dataset.acc.split("|").map(Number);
@@ -143,7 +168,10 @@ function rejected(date, day, full, plays) {
     if (target < 0) nl[qi].push(row.text.trim()); else nl[qi][target] += "|" + row.text.trim();
     b.disabled = true; b.textContent = "Saving…";
     await applyLists(date, day, day.questions.map(q => q.q), nl);
-    dayCard(date);
+    await dayCard(date);
+    const note = document.createElement("p"); note.className = "notice";
+    note.textContent = `Accepted "${row.text.trim()}"${target < 0 ? " as a new answer" : ` as a spelling of ${canonOf(full[qi][target])}`}. Everyone who typed it now has the points.`;
+    document.getElementById("rej")?.prepend(note);
   });
 }
 
@@ -296,27 +324,35 @@ async function rostersCard() {
     <div class="row">${sizes.map(([c, n]) => `<button class="sbtn ${n ? "light" : "coral"}" data-cls="${esc(c)}">${esc(c)} · ${n}</button>`).join("")}</div>
     <div id="redit"></div>
     <details><summary>Upload spreadsheets instead</summary>
-      <p>One .xlsx file per class, with the names in a column called "Name"${sch.id === "rpi" ? ` (report_${ROSTER_FILE_FIRST_NUMBER}.xlsx is 1A, report_${ROSTER_FILE_FIRST_NUMBER + 1}.xlsx is 1B, and so on)` : ""}. Uploading a class again replaces its list.</p>
+      <p>Choose one or more files (.xlsx, .xls or .csv), one file per class, with the names in a column called "Name" or in the first column${sch.id === "rpi" ? ` (report_${ROSTER_FILE_FIRST_NUMBER}.xlsx is 1A, report_${ROSTER_FILE_FIRST_NUMBER + 1}.xlsx is 1B, and so on)` : ""}. Uploading a class again replaces its list.</p>
       <div class="row"><input type="file" id="rf" multiple accept=".xlsx,.xls,.csv"></div><div id="rprev"></div></details>`;
   document.getElementById("rsch").onchange = e => { rosterSchool = schools.find(s => s.id === e.target.value); rostersCard(); };
   el.querySelectorAll("[data-cls]").forEach(b => b.onclick = () => rosterEditor(sch, b.dataset.cls));
   document.getElementById("rf").onchange = async e => {
     const found = [];
-    for (const f of e.target.files) {
+    const prev = document.getElementById("rprev");
+    prev.innerHTML = `<p class="muted">Reading ${e.target.files.length} file(s)…</p>`;
+    try { for (const f of e.target.files) {
       const m = f.name.match(/report_(\d+)/i);
       const guess = m && sch.id === "rpi" ? sch.classes[Number(m[1]) - ROSTER_FILE_FIRST_NUMBER] : sch.classes.find(c => new RegExp(`(^|[^A-Z0-9])${c}([^A-Z0-9]|$)`, "i").test(f.name));
       const wb = /\.csv$/i.test(f.name) ? window.XLSX.read(await f.text(), { type: "string" }) : window.XLSX.read(await f.arrayBuffer());
       const rows = window.XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1 });
       const hdr = (rows[0] || []).map(x => String(x || "").toLowerCase());
-      let col = hdr.findIndex(h => h === "name" || h === "ime" || h.includes("name"));
-      if (col < 0) col = hdr.length >= 3 ? 2 : 0;
-      const names = rows.slice(1).map(r => String(r[col] || "").trim().replace(/\s+/g, " ")).filter(Boolean);
+      let col = hdr.findIndex(h => h === "name" || h === "ime" || h.includes("name") || h.includes("ime i prezime") || h.includes("učenik") || h.includes("ucenik"));
+      const hasHeader = col >= 0;
+      if (col < 0) col = hdr.length >= 3 && sch.id === "rpi" ? 2 : 0;
+      const names = rows.slice(hasHeader || sch.id === "rpi" ? 1 : 0).map(r => String(r[col] ?? "").trim().replace(/\s+/g, " ")).filter(x => x && !/^\d+$/.test(x));
       found.push({ file: f.name, cls: guess || "", names });
+    } } catch (err) {
+      console.error(err);
+      prev.innerHTML = `<p class="notice">Couldn't read that file (${esc(err.message)}). Save it as .xlsx in Excel and try again, or paste the names instead.</p>`;
+      return;
     }
-    document.getElementById("rprev").innerHTML = `<table><thead><tr><th>File</th><th>Class</th><th>Students</th></tr></thead><tbody>
+    if (!found.some(x => x.names.length)) { prev.innerHTML = `<p class="notice">No names found. The names must be in a column with the heading "Name" (or in the first column).</p>`; return; }
+    prev.innerHTML = `<p><strong>Check the class for each file, then click Save.</strong></p><table><thead><tr><th>File</th><th>Class</th><th>Students</th></tr></thead><tbody>
       ${found.map((x, i) => `<tr><td>${esc(x.file)}</td><td><select data-i="${i}">${["", ...sch.classes].map(c => `<option ${c === x.cls ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></td>
       <td>${x.names.length}: ${esc(x.names.slice(0, 3).join(", "))}…</td></tr>`).join("")}</tbody></table>
-      <div class="row"><button class="sbtn coral" id="rsave">Save class lists</button></div><p class="log" id="rlog"></p>`;
+      <div class="row"><button class="sbtn coral" id="rsave">Save these class lists</button></div><p class="log" id="rlog"></p>`;
     document.querySelectorAll("#rprev select").forEach(s => s.onchange = () => found[s.dataset.i].cls = s.value);
     document.getElementById("rsave").onclick = async ev => {
       ev.target.disabled = true;

@@ -1,5 +1,5 @@
 import { STAFF, SECONDS_PER_QUESTION, QUESTIONS_PER_DAY, TIERS, TOP_METRES } from "./config.js";
-import { now, dateStr, hhmm, norm, niceDate, metres, countdown, esc, matchAnswer, scorePlay, landmark, fmtM, mountainsSVG, tierIcon, mergeCounts, rankPlayers } from "./common.js";
+import { now, dateStr, hhmm, norm, niceDate, metres, countdown, esc, matchAnswer, matchAnswerInfo, scorePlay, landmark, fmtM, mountainsSVG, tierIcon, mergeCounts, rankPlayers } from "./common.js";
 import { api, boardKey } from "./backend.js";
 import { tween, trailPos, confetti, buzz, calm, markPlayed, streak, myStats, recordResult, shareCard, sharePicture } from "./fun.js";
 
@@ -187,17 +187,17 @@ function question(s) {
   const tries = [];
   let done = false, busy = false;
   const secs = () => Math.round((performance.now() - start) / 100) / 10;
-  const finish = (text, ci) => { if (done) return; done = true; submit(s, text, secs(), ci, tries); };
+  const finish = (text, ci, close = false) => { if (done) return; done = true; submit(s, text, secs(), ci, tries, close); };
   // Wrong answers can be changed until the timer runs out; only a valid answer (or time up) locks in.
   const attempt = async () => {
     if (done || busy) return;
     const text = $ans.value.trim();
     if (!text) return $ans.focus();
     busy = true; $send.disabled = true;
-    const ci = await matchAnswer(q, day.salt, text);
+    const { ci, close } = await matchAnswerInfo(q, day.salt, text);
     busy = false; $send.disabled = false;
     if (done) return;
-    if (ci >= 0) return finish(text, ci);
+    if (ci >= 0) return finish(text, ci, close);
     if (tries.length < 8) tries.push(text.slice(0, 40));
     $msg.hidden = false;
     $msg.textContent = `"${text}" isn't on our map. Try another answer!`;
@@ -211,7 +211,7 @@ function question(s) {
     if (left <= 0) {
       const text = $ans.value.trim();
       if (!text) return finish("", -1);
-      return matchAnswer(q, day.salt, text).then(ci => { if (ci < 0 && text !== tries[tries.length - 1] && tries.length < 8) tries.push(text.slice(0, 40)); finish(text, ci); });
+      return matchAnswerInfo(q, day.salt, text).then(({ ci, close }) => { if (ci < 0 && text !== tries[tries.length - 1] && tries.length < 8) tries.push(text.slice(0, 40)); finish(text, ci, close); });
     }
     timers.push(requestAnimationFrame(loop));
   };
@@ -222,20 +222,20 @@ function question(s) {
   $ans.focus();
 }
 
-async function submit(s, text, secs, ci = -1, tries = []) {
+async function submit(s, text, secs, ci = -1, tries = [], close = false) {
   const qi = s.qi;
   clearTimers();
   const ans = { t: text.slice(0, 60), ci, s: secs };
   if (tries.length) ans.x = tries.filter(t => t !== ans.t);
   s.answers[qi] = ans; s.qi = qi + 1; s.done = s.qi >= QUESTIONS_PER_DAY; s.inQ = -1;
   saveLocal(s);
-  show(`<div class="flash ${ci >= 0 ? "ok" : "no"}">${ci >= 0 ? "On the trail ✓" : "Time's up"}</div>
-    <p class="muted" style="text-align:center">${ci >= 0 ? "That answer counts. Its height is revealed at lunch." : "No answer on our map this time – no metres for this one."}</p>`, { small: true, climb: s.qi / QUESTIONS_PER_DAY });
+  show(`<div class="flash ${ci >= 0 ? "ok" : "no"}">${ci >= 0 ? (close ? "Close enough ✓" : "On the trail ✓") : "Time's up"}</div>
+    <p class="muted" style="text-align:center">${ci >= 0 ? (close ? "A small spelling slip, but we know what you meant – it counts! The correct spelling is shown in your results at lunch." : "That answer counts. Its height is revealed at lunch.") : "No answer on our map this time – no metres for this one."}</p>`, { small: true, climb: s.qi / QUESTIONS_PER_DAY });
   for (let tries2 = 0; tries2 < 3; tries2++) {
     try { await api.saveAnswer({ ...s, date: s.date || date, school: s.school || "rpi" }, qi, ans, s.answers, s.done); break; }
     catch (e) { console.error(e); await new Promise(r => setTimeout(r, 800 * (tries2 + 1))); }
   }
-  timers.push(setTimeout(() => s.done ? waiting(s) : question(s), 1100));
+  timers.push(setTimeout(() => s.done ? waiting(s) : question(s), close ? 2200 : 1100));
 }
 
 // ---------------------------------------------------------------- after
