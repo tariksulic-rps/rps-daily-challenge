@@ -237,6 +237,7 @@ function closest(text, lines) {
   return bd <= Math.max(2, Math.floor(n.length / 3)) ? best : -1;
 }
 
+const openRej = new Set();   // questions you opened stay open after Accept
 async function rejected(date, day, full, plays, key) {
   const box = document.getElementById("rej");
   box.innerHTML = `<p class="muted">Checking the answers that were not accepted…</p>`;
@@ -271,16 +272,18 @@ async function rejected(date, day, full, plays, key) {
   if (!total) { box.innerHTML = (plays.length ? `<p class="muted">No rejected answers on this day.</p>` : "") + hiddenBox; wireHidden(); return; }
   const live = now() < day.revealAt;
   box.innerHTML = `<h3>Answers that were not accepted (${total})</h3>
-    <p class="muted">Most common first. Accept one and every player who typed it gets the points, also after the results are out. The closest existing answer is already picked in the list when there is one. "Not an answer" just hides jokes and nonsense from this list.</p>
+    <p class="muted">Click a question to open its list. Most common first. Accept one and every player who typed it gets the points, also after the results are out. The closest existing answer is already picked in the list when there is one. "Not an answer" just hides jokes and nonsense from this list.</p>
     ${live ? `<p class="notice">Students are still playing. Accepting now works, but it's safest after ${new Date(day.revealAt).toTimeString().slice(0, 5)}, when answers close.</p>` : ""}
-    ${groups.map((g, qi) => g.size ? `<p><strong>Q${qi + 1}. ${esc(day.questions[qi].q)}</strong></p>
+    ${groups.map((g, qi) => g.size ? `<details class="rejq" data-qi="${qi}" ${openRej.has(qi) ? "open" : ""} style="border:1px solid #d5e1e3;border-radius:10px;padding:8px 12px;margin:8px 0">
+      <summary style="cursor:pointer"><strong>Q${qi + 1}. ${esc(day.questions[qi].q)}</strong> <span class="muted">· ${g.size} not accepted, ${[...g.values()].reduce((a, r) => a + r.who, 0)} times</span></summary>
       <div class="scroll"><table><tbody>${[...g.values()].sort((a, b) => b.who - a.who).map((r, i) => `<tr>
         <td>${esc(r.text)}</td><td>${r.who} ${r.who === 1 ? "player" : "players"}</td>
         <td><select data-q="${qi}" data-i="${i}">${(() => { const c = closest(r.text, full[qi]); return `<option value="-1">as a new answer</option>${full[qi].map((l, li) => `<option value="${li}" ${li === c ? "selected" : ""}>as a spelling of: ${esc(canonOf(l))}</option>`).join("")}`; })()}</select></td>
         <td><button class="sbtn" data-acc="${qi}|${i}">Accept</button></td>
-        <td><button class="sbtn light" data-nope="${qi}|${i}">Not an answer</button></td></tr>`).join("")}</tbody></table></div>` : "").join("")}
+        <td><button class="sbtn light" data-nope="${qi}|${i}">Not an answer</button></td></tr>`).join("")}</tbody></table></div></details>` : "").join("")}
     ${hiddenBox}`;
   wireHidden();
+  box.querySelectorAll(".rejq").forEach(d => d.ontoggle = () => d.open ? openRej.add(+d.dataset.qi) : openRej.delete(+d.dataset.qi));
   box.querySelectorAll("[data-nope]").forEach(b => b.onclick = async () => {
     const [qi, i] = b.dataset.nope.split("|").map(Number);
     const row = [...groups[qi].entries()].sort((a, b) => b[1].who - a[1].who)[i];
