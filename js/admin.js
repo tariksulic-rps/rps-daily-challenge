@@ -181,10 +181,15 @@ function editor(date, day, full) {
     <p class="muted">One accepted answer per line. Put other spellings on the same line after <code>|</code>, for example <code>JavaScript|JS</code>. The first spelling is the one shown on the TV.
     Capitals, accents, spaces, "the", plurals and small typos are already forgiven.</p>
     ${full.some(l => l.some(x => x.includes("|"))) ? "" : `<p class="notice">This day was saved before other spellings were kept. Upload the questions file again first (Questions section), so spellings like <code>JS</code> aren't lost.</p>`}
-    ${day.questions.map((q, qi) => `<label>Question ${qi + 1}<input type="text" data-qt="${qi}" value="${esc(q.q)}"></label>
-      <label>Accepted answers (${full[qi].length})<textarea data-qa="${qi}" rows="8" style="width:100%;font:15px/1.4 monospace">${esc(full[qi].join("\n"))}</textarea></label>`).join("")}
+    <div class="row"><button class="sbtn light" id="eopen">Open all</button><button class="sbtn light" id="eclose">Close all</button></div>
+    ${day.questions.map((q, qi) => `<details class="qbox" style="border:1px solid #d5e1e3;border-radius:10px;padding:8px 12px;margin:8px 0">
+      <summary style="cursor:pointer;font-weight:600">Question ${qi + 1}: ${esc(q.q)} <span class="muted" style="font-weight:400">· ${full[qi].length} answers</span></summary>
+      <label>Question text<input type="text" data-qt="${qi}" value="${esc(q.q)}"></label>
+      <label>Accepted answers (${full[qi].length})<textarea data-qa="${qi}" rows="12" style="width:100%;font:15px/1.4 monospace">${esc(full[qi].join("\n"))}</textarea></label></details>`).join("")}
     <div class="row"><button class="sbtn coral" id="esave">Save</button><button class="sbtn light" id="ecancel">Cancel</button></div><p class="log" id="elog"></p>`;
   document.getElementById("ecancel").onclick = () => dayCard(date);
+  document.getElementById("eopen").onclick = () => el.querySelectorAll(".qbox").forEach(d => d.open = true);
+  document.getElementById("eclose").onclick = () => el.querySelectorAll(".qbox").forEach(d => d.open = false);
   document.getElementById("esave").onclick = async e => {
     e.target.disabled = true; document.getElementById("elog").textContent = "Saving and re-checking every player's answers…";
     const texts = day.questions.map((q, qi) => el.querySelector(`[data-qt="${qi}"]`).value.trim() || q.q);
