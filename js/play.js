@@ -279,10 +279,15 @@ async function results(s) {
   if (!counts) return show(`<h2>Results aren't ready yet</h2><p class="muted">Try again in a minute.</p>
     <button class="btn" onclick="location.reload()">Refresh</button>`, { small: true });
 
-  const sc = scorePlay(s, counts);
   const players = rankPlayers(boards, counts);
   const myKey = boardKey(s.cls, s.name), mySchool = s.school || "rpi";
   const mine = players.find(p => p.school === mySchool && p.key === myKey);
+  // the results board is the official record: answers accepted later by a teacher count here too
+  if (mine) {
+    s = { ...s, answers: (s.answers || []).map((a, qi) => a && mine.answers[qi] ? { ...a, ci: mine.answers[qi].ci } : a) };
+    saveLocal(s);
+  }
+  const sc = scorePlay(s, counts);
   const sch = schools.find(x => x.id === mySchool);
   let pct = null, schoolRank = null, inSchool = [];
   if (mine && players.length > 1) {
