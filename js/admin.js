@@ -92,6 +92,9 @@ async function dayCard(date = viewDate) {
       ${revealed ? "results are out" : "answers close at " + new Date(day.revealAt).toTimeString().slice(0, 5)}</p>
     ${multi ? `<p>Schools: ${schoolRank.map((x, i) => `<span class="pill">${i + 1}. ${esc(sname(x.key))} ${fmtM(x.avg)} (${x.n})</span>`).join(" ")}</p>` : ""}
     ${ranking.map(r => `<p>${esc(r.sc.short || r.sc.name)} classes: ${r.list.map((x, i) => `<span class="pill">${i + 1}. ${esc(x.key)} ${fmtM(x.avg)} (${x.n})</span>`).join(" ")}</p>`).join("")}
+    ${(() => { const m = boardGaps(plays, boards, day); return m.length ? `<div class="notice" id="gaps"><strong>${m.length} ${m.length === 1 ? "climber is" : "climbers are"} missing or out of date in the results</strong>
+      (${m.slice(0, 6).map(p => esc(p.name)).join(", ")}${m.length > 6 ? "…" : ""}). Their phones show no ranking and the TV leaves them out.
+      <div class="row"><button class="sbtn" id="repair">Repair the results</button></div></div>` : ""; })()}
     <div id="turn"></div>
     <div id="rej"></div>
     <div id="flags"></div>
@@ -109,6 +112,12 @@ async function dayCard(date = viewDate) {
     b.textContent = "Click again to confirm"; b.classList.add("coral");
     b.onclick = async () => { b.disabled = true; await api.resetPlay(p); dayCard(date); };
   });
+  const rep = document.getElementById("repair");
+  if (rep) rep.onclick = async () => {
+    rep.disabled = true; rep.textContent = "Repairing…";
+    await applyLists(date, day, day.questions.map(q => q.q), full);
+    dayCard(date);
+  };
   document.getElementById("xday").onclick = e => exportDays([date], e.target);
   document.getElementById("xweek").onclick = e => exportDays(weekOf(date, days), e.target);
   turnout(plays);
@@ -329,12 +338,43 @@ function editor(date, day, full) {
   };
 }
 
+// players whose answers are missing from (or differ from) their school's results board, or whose counts are off
+function boardGaps(plays, boards, day) {
+  const sh = Object.fromEntries((boards?.shards || []).map(x => [x.school, x]));
+  if (!(boards?.shards || []).length) return [];
+  const gaps = plays.filter(p => {
+    if (!p.school || !(p.answers || []).length) return false;
+    const e = sh[p.school]?.b?.[boardKey(p.cls, p.name)];
+    return !e || p.answers.some((a, qi) => a && (e.a || [])[qi] !== a.ci);
+  });
+  if (gaps.length) return gaps;
+  // answer counts per question should match the number of players who answered it
+  for (const sc of Object.keys(sh)) for (let qi = 0; qi < day.questions.length; qi++) {
+    const want = plays.filter(p => p.school === sc && p.answers?.[qi]).length;
+    if ((sh[sc].n?.[qi] || 0) !== want) return plays.filter(p => p.school === sc && p.answers?.[qi]).slice(0, 1).map(p => ({ ...p, name: `answer counts for Q${qi + 1}` }));
+  }
+  return [];
+}
+
 // Save new answer lists, re-check every player's answers (including their rejected tries) and recount rarity.
 async function applyLists(date, day, texts, full) {
   const questions = [];
   for (let qi = 0; qi < full.length; qi++) questions.push({ q: texts[qi], ...(await buildMatcher(full[qi], day.salt)) });
   const key = { answers: Object.fromEntries(full.map((l, i) => [i, l.map(canonOf)])), full: Object.fromEntries(full.map((l, i) => [i, l])) };
-  const plays = await api.listPlays(date).catch(() => []);
+  // students may finish while this runs: redo the work until the list of answers stops changing
+  const sig = ps => ps.map(p => p.id + ":" + (p.answers || []).map(a => a ? a.t + (a.x || []).length : "-").join(",")).sort().join("|");
+  let plays = await api.listPlays(date).catch(() => []), res;
+  for (let round = 0; round < 4; round++) {
+    res = await rebuild(plays, questions, day);
+    const again = await api.listPlays(date).catch(() => plays);
+    if (sig(again) === sig(plays)) break;
+    plays = again;
+  }
+  const { changed, shards, legacy, hasLegacy } = res;
+  await api.saveAnswerLists(date, questions, key, changed, { shards, legacy: hasLegacy ? legacy : null });
+}
+
+async function rebuild(plays, questions, day) {
   const changed = [], shards = {}, legacy = { n: {}, c: {} };
   let hasLegacy = false;
   for (const p of plays) {
@@ -358,7 +398,7 @@ async function applyLists(date, day, texts, full) {
     if (dirty) changed.push({ id: p.id, answers });
     if (p.school && answers.length) sh.b[boardKey(p.cls, p.name)] = { n: p.name, k: p.cls, a: answers.map(x => x ? x.ci : -1), t: Math.round(answers.reduce((s, x) => s + (x?.s || 0), 0) * 10) / 10 };
   }
-  await api.saveAnswerLists(date, questions, key, changed, { shards, legacy: hasLegacy ? legacy : null });
+  return { changed, shards, legacy, hasLegacy };
 }
 
 // ---------------------------------------------------------------- test round

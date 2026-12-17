@@ -340,7 +340,7 @@ async function results(s) {
       ${mine && players.length > 1 ? `<div class="standing">
         <div class="rankbig">#${mine.rank}<span> of ${players.length} climbers</span></div>
         <p>You climbed higher than <strong>${pct}%</strong> of players today.${multi ? `<br>#${schoolRank} of ${inSchool.length} at ${esc(sch?.short || sch?.name || "")}.` : ""}</p>
-        ${histogram(players.map(p => p.metres), mine.metres)}</div>` : ""}
+        ${histogram(players.map(p => p.metres), mine.metres)}</div>` : !mine && players.length && s.done ? `<div class="standing"><p><strong>Your ranking isn't ready yet.</strong> Your answers are saved – your teacher just needs to update today's results. Open this page again later to see your place.</p></div>` : ""}
       <div class="streak">${st > 1 ? `<b>🔥 ${st} school days in a row!</b> Come back tomorrow to keep it going.` : "🔥 Day 1 of your streak – climb again tomorrow!"}
         ${rec.newBest ? `<br><b class="best">New personal best!</b>` : rec.best ? `<br>Your best: ${fmtM(rec.best)}` : ""}</div>
       <button class="btn" id="share">Share my climb</button>
