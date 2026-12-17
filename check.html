@@ -22,6 +22,9 @@ try {
     const ls = await api.listLocks(date, school.id, c);
     for (const l of ls) if (q.get("n2").split(",").some(w => norm(l.name).includes(norm(w)))) out.push(`ALSO: ${school.id} ${c}: ${l.name}`);
   }
+  const all = await new Promise(res => { const off = api.watchLocks(date, l => { off && off(); res(l || []); }); });
+  out.push(`all locks today: ${all.length}; without school field: ${all.filter(l => !l.school || l.school === "rpi").length}`);
+  for (const l of all) if (q.get("n2").split(",").some(w => norm(l.name).includes(norm(w)))) out.push(`ANY: school=${l.school} cls=${l.cls} name=${l.name}`);
   out.push("searched all classes");
 } catch (e) { out.push("ERROR " + e.code + " " + e.message); }
 o.textContent = out.join("\n");
