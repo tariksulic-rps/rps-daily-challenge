@@ -48,7 +48,10 @@ function route() {
 
   if (local?.id) {
     if (!local.done && t < day.revealAt + 120000) return resume(local);
-    if (t >= day.revealAt) return results(local);
+    if (t >= day.revealAt) {
+      let seen = false; try { seen = localStorage.getItem(`rps-revealed-${date}`) === "1"; } catch {}
+      return seen || !local.done ? results(local) : resultsOut(local);
+    }
     return waiting(local);
   }
   if (t >= day.revealAt) return show(`<span class="chip coral">Results are on the TV</span><h1>Today's climb is closed</h1>
@@ -260,9 +263,21 @@ function waiting(s) {
   const tick = () => {
     const left = day.revealAt - now();
     const el = document.getElementById("cd"); if (el) el.textContent = countdown(left);
-    if (left <= 0) { clearTimers(); setTimeout(() => results(s), 4000); }
+    if (left <= 0) { clearTimers(); resultsOut(s); }
   };
   tick(); timers.push(setInterval(tick, 1000));
+}
+
+// the moment the results come out: a big button, a buzz and a tab title, for everyone who played
+function resultsOut(s) {
+  show(`<div class="out"><span class="chip coral">${esc(hhmm(day.revealAt))}</span>
+    <h1>Results are out! 🏔️</h1>
+    <p>Everyone's answers are in. Time to find out how rare yours were – and how high you climbed.</p>
+    <button class="btn" id="see">See how high I climbed</button>
+    <p class="muted">The class ranking is on the TV too.</p></div>`, { climb: 1 });
+  try { document.title = "🏔️ Results are out! · RP Summit"; } catch {}
+  buzz([120, 80, 120, 80, 300]);
+  document.getElementById("see").onclick = () => { document.title = "RP Summit"; results(s); };
 }
 
 async function results(s) {

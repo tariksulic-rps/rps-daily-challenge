@@ -148,3 +148,11 @@ th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--lin
 th { color: var(--ink-2); font-weight: 600; }
 .log { font-size: 14px; color: var(--ink-2); white-space: pre-wrap; }
 .pill { display: inline-block; padding: 1px 8px; border-radius: 99px; background: #e6eeee; font-size: 13px; }
+
+/* results are out */
+.out { text-align: center; padding-top: 8px; animation: outpop .5s ease-out; }
+.out h1 { font-size: 2.3rem; margin: 14px 0 8px; }
+.out .btn { margin: 18px 0 10px; animation: outpulse 1.6s ease-in-out infinite; }
+@keyframes outpop { from { transform: scale(.85); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes outpulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.04); } }
+@media (prefers-reduced-motion: reduce) { .out, .out .btn { animation: none; } }

@@ -143,6 +143,8 @@ function firebaseBackend() {
       if (boards.legacy) b.update(d("counts", date), boards.legacy);
       await b.commit();
     },
+    // admin: answers marked "Not an answer" (hidden from the rejected list), per question
+    async saveDismissed(date, dismissed) { await F.setDoc(d("keys", date), { dismissed }, { merge: true }); },
     async updateTimes(date, openAt, revealAt) {
       const T = F.Timestamp.fromMillis, b = F.writeBatch(db);
       b.update(d("days", date), { openAt: T(openAt), revealAt: T(revealAt) });
@@ -267,6 +269,7 @@ function mockBackend() {
       if (boards.legacy) Object.assign(col(db, "counts")[date], boards.legacy);
       save(db);
     },
+    async saveDismissed(date, dismissed) { const db = load(); col(db, "keys")[date].dismissed = dismissed; save(db); },
     async updateTimes(date, openAt, revealAt) { const db = load(); Object.assign(col(db, "days")[date], { openAt, revealAt }); save(db); },
     async listDays() { return Object.entries(col(load(), "days")).map(([date, x]) => ({ date, ...x })); },
     async deleteDay(date) {

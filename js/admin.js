@@ -1,5 +1,5 @@
-import { ROSTER_FILE_FIRST_NUMBER, QUESTIONS_PER_DAY, DEFAULT_TIMES } from "./config.js";
-import { now, dateStr, at, esc, norm, buildMatcher, matchAnswer, niceDate, scorePlay, fmtM, mergeCounts, teamAverages } from "./common.js";
+import { ROSTER_FILE_FIRST_NUMBER, QUESTIONS_PER_DAY, DEFAULT_TIMES, teamsOf, STAFF } from "./config.js";
+import { now, dateStr, at, esc, norm, buildMatcher, matchAnswer, niceDate, scorePlay, fmtM, mergeCounts, teamAverages, rankPlayers } from "./common.js";
 import { api, MOCK, boardKey } from "./backend.js";
 
 const $app = document.getElementById("app");
@@ -86,12 +86,15 @@ async function dayCard(date = viewDate) {
 
   el.innerHTML = `<h2>Results and answers</h2>
     <div class="row">${pick}<button class="sbtn light" id="dref">Refresh</button>
-      <button class="sbtn light" id="edit">Edit questions and accepted answers</button></div>
+      <button class="sbtn light" id="edit">Edit questions and accepted answers</button>
+      <button class="sbtn light" id="xday">Download this day (Excel)</button><button class="sbtn light" id="xweek">Download this week (Excel)</button></div>
     <p><strong>${esc(day.subject)}</strong>${day.test ? " <span class='pill'>test round</span>" : ""} · ${plays.length} climbers ·
       ${revealed ? "results are out" : "answers close at " + new Date(day.revealAt).toTimeString().slice(0, 5)}</p>
     ${multi ? `<p>Schools: ${schoolRank.map((x, i) => `<span class="pill">${i + 1}. ${esc(sname(x.key))} ${fmtM(x.avg)} (${x.n})</span>`).join(" ")}</p>` : ""}
     ${ranking.map(r => `<p>${esc(r.sc.short || r.sc.name)} classes: ${r.list.map((x, i) => `<span class="pill">${i + 1}. ${esc(x.key)} ${fmtM(x.avg)} (${x.n})</span>`).join(" ")}</p>`).join("")}
+    <div id="turn"></div>
     <div id="rej"></div>
+    <div id="flags"></div>
     <details ${plays.length ? "" : "open"}><summary>All climbers (${plays.length})</summary>
     <div class="scroll"><table><thead><tr><th>School</th><th>Class</th><th>Name</th>${day.questions.map((q, i) => `<th>Q${i + 1}</th>`).join("")}<th>Height</th><th></th></tr></thead><tbody>
     ${scored.map((p, i) => `<tr><td>${esc(sname(p.school))}</td><td>${esc(p.cls)}</td><td>${esc(p.name)}${p.done ? "" : " <span class='pill'>not finished</span>"}</td>
@@ -106,7 +109,111 @@ async function dayCard(date = viewDate) {
     b.textContent = "Click again to confirm"; b.classList.add("coral");
     b.onclick = async () => { b.disabled = true; await api.resetPlay(p); dayCard(date); };
   });
-  await rejected(date, day, full, plays);
+  document.getElementById("xday").onclick = e => exportDays([date], e.target);
+  document.getElementById("xweek").onclick = e => exportDays(weekOf(date, days), e.target);
+  turnout(plays);
+  flags(day, plays, counts);
+  await rejected(date, day, full, plays, key);
+}
+
+// ---------------------------------------------------------------- who played (turnout per class)
+async function turnout(plays) {
+  const box = document.getElementById("turn"); if (!box) return;
+  const parts = await Promise.all(schools.map(async sc => ({ sc, rows: await Promise.all(teamsOf(sc).map(async cls => {
+    const names = await api.getRoster(sc.id, cls).catch(() => []);
+    const done = new Set(plays.filter(p => (p.school || "rpi") === sc.id && p.cls === cls).map(p => norm(p.name)));
+    return { cls, names, played: done.size, missing: names.filter(n => !done.has(norm(n))) };
+  })) })));
+  const pct = r => r.names.length ? Math.round(r.played / r.names.length * 100) : 0;
+  box.innerHTML = `<details><summary>Who played (${plays.length})</summary>
+    <p class="muted">Each class's turnout. Open a class to see who hasn't played yet – handy for class teachers before lunch.</p>
+    ${parts.map(({ sc, rows }) => `<p><strong>${esc(sc.short || sc.name)}</strong></p>
+      ${rows.filter(r => r.names.length || r.played).map(r => `<details class="turn"><summary>
+        <span style="display:inline-block;min-width:4.2em;font-weight:600">${esc(r.cls)}</span>
+        <span style="display:inline-block;width:110px;height:10px;background:#e3ecee;border-radius:5px;vertical-align:middle;overflow:hidden"><span style="display:block;height:100%;width:${pct(r)}%;background:${pct(r) >= 60 ? "#1f8a5b" : pct(r) >= 30 ? "#e0a526" : "#e8604c"}"></span></span>
+        ${r.played} of ${r.names.length} played (${pct(r)}%)</summary>
+        <p class="muted">${r.missing.length ? `Not played yet: ${r.missing.map(esc).join(", ")}` : "Everyone has played!"}</p></details>`).join("")}`).join("")}
+  </details>`;
+}
+
+// ---------------------------------------------------------------- worth a look (possible cheating)
+function flags(day, plays, counts) {
+  const box = document.getElementById("flags"); if (!box) return;
+  const out = [];
+  const who = p => `${esc(p.name)} (${esc(p.cls)}${schools.length > 1 ? ", " + esc((schools.find(s => s.id === (p.school || "rpi"))?.short) || p.school) : ""})`;
+  // 1. long right answers typed impossibly fast (1 second or less for 6+ letters)
+  for (const p of plays) {
+    const fast = (p.answers || []).filter(a => a && a.ci >= 0 && typeof a.s === "number" && a.s <= 1 && norm(a.t).length >= 6);
+    if (fast.length >= 2) out.push({ who: who(p), why: `${fast.length} long right answers in about a second (${fast.map(a => esc(a.t)).join(", ")})` });
+  }
+  // 2. two players with (almost) the same answers, including rare ones
+  const used = day.questions.map(() => new Map());
+  for (const p of plays) (p.answers || []).forEach((a, qi) => { if (a?.t && a.ci >= 0) { const n = norm(a.t); used[qi].set(n, (used[qi].get(n) || 0) + 1); } });
+  for (let i = 0; i < plays.length; i++) for (let j = i + 1; j < plays.length; j++) {
+    const A = plays[i].answers || [], B = plays[j].answers || [];
+    let same = 0, rare = 0;
+    day.questions.forEach((q, qi) => {
+      const a = A[qi], b = B[qi];
+      if (a?.t && b?.t && a.ci >= 0 && norm(a.t) === norm(b.t)) { same++; { const c = used[qi].get(norm(a.t)); if (c <= 3 && c <= plays.length * 0.05) rare++; } }
+    });
+    if (rare >= 2 && same >= 3)
+      out.push({ who: `${who(plays[i])} and ${who(plays[j])}`, why: `${same} of ${QUESTIONS_PER_DAY} answers the same${rare ? `, ${rare} of them rare` : ""}` });
+  }
+  box.innerHTML = out.length ? `<details><summary>Worth a look (${out.length})</summary>
+    <p class="muted">Not proof of cheating – just patterns worth checking: long answers typed in about a second, or two players who share several rare answers (given by 3 players or fewer). "Let play again" in the climbers list resets a player.</p>
+    <div class="scroll"><table><tbody>${out.map(f => `<tr><td>${f.who}</td><td>${f.why}</td></tr>`).join("")}</tbody></table></div></details>` : "";
+}
+
+// ---------------------------------------------------------------- Excel download
+// school days (with questions) in the same Monday–Friday week as date
+function weekOf(date, days) {
+  const d = new Date(date + "T12:00:00"); const mon = new Date(d); mon.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+  const fri = new Date(mon); fri.setDate(mon.getDate() + 4);
+  const a = dateStr(mon), b = dateStr(fri);
+  return days.map(x => x.date).filter(x => x >= a && x <= b).sort();
+}
+async function exportDays(dates, btn) {
+  if (!window.XLSX) return alert("The spreadsheet tool didn't load. Refresh the page and try again.");
+  const old = btn.textContent; btn.disabled = true; btn.textContent = "Preparing…";
+  try {
+    const wb = XLSX.utils.book_new();
+    const sname = id => { const x = schools.find(s => s.id === (id || "rpi")); return x ? (x.short || x.name) : id; };
+    const week = new Map();
+    for (const date of dates) {
+      const [day, plays, boards, key] = await Promise.all([api.getDay(date), api.listPlays(date).catch(() => []), api.getBoards(date), api.getKey(date)]);
+      if (!day) continue;
+      const counts = mergeCounts(boards);
+      const rows = plays.map(p => {
+        const sc = scorePlay(p, counts);
+        return { p, sc };
+      }).sort((a, b) => b.sc.total - a.sc.total);
+      const sheet = [["Rank", "School", "Class", "Name", ...day.questions.flatMap((q, i) => [`Q${i + 1} answer`, `Q${i + 1} points`]), "Points", "Metres"]];
+      rows.forEach(({ p, sc }, i) => {
+        sheet.push([i + 1, sname(p.school), p.cls, p.name, ...day.questions.flatMap((q, qi) => [p.answers?.[qi]?.t || "", sc.rows[qi]?.tier.points ?? 0]), sc.total, sc.metres]);
+        const k = (p.school || "rpi") + "|" + p.cls + "|" + p.name;
+        const w = week.get(k) || { school: sname(p.school), cls: p.cls, name: p.name, days: 0, metres: 0, best: 0 };
+        w.days++; w.metres += sc.metres; w.best = Math.max(w.best, sc.metres); week.set(k, w);
+      });
+      const ws = XLSX.utils.aoa_to_sheet(sheet);
+      ws["!cols"] = sheet[0].map((h, i) => ({ wch: i === 3 ? 24 : /answer/.test(h) ? 16 : 8 }));
+      XLSX.utils.book_append_sheet(wb, ws, `${date.slice(5)} ${day.subject}`.replace(/[\/?*[\]:]/g, " ").slice(0, 31));
+      const flat = rows.map(({ p, sc }) => ({ school: p.school || "rpi", cls: p.cls, metres: sc.metres }));
+      const cl = [["School", "Class", "Players", "Average metres"]];
+      schools.forEach(sc => teamAverages(flat.filter(x => x.school === sc.id), x => x.cls).forEach(x => cl.push([sc.short || sc.name, x.key, x.n, x.avg])));
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(cl), `${date.slice(5)} classes`.slice(0, 31));
+    }
+    if (dates.length > 1) {
+      const tot = [["School", "Class", "Name", "Days played", "Total metres", "Best day"]];
+      [...week.values()].sort((a, b) => b.metres - a.metres).forEach(w => tot.push([w.school, w.cls, w.name, w.days, w.metres, w.best]));
+      const ws = XLSX.utils.aoa_to_sheet(tot); ws["!cols"] = [{ wch: 12 }, { wch: 7 }, { wch: 24 }, { wch: 11 }, { wch: 12 }, { wch: 9 }];
+      XLSX.utils.book_append_sheet(wb, ws, "Week total");
+      wb.SheetNames.unshift(wb.SheetNames.pop());
+    }
+    if (!wb.SheetNames.length) { btn.textContent = "No results to download"; return; }
+    XLSX.writeFile(wb, dates.length > 1 ? `RP Summit week ${dates[0]} to ${dates[dates.length - 1]}.xlsx` : `RP Summit ${dates[0]}.xlsx`);
+    btn.textContent = old;
+  } catch (e) { console.error(e); btn.textContent = "Download failed – try again"; }
+  finally { btn.disabled = false; }
 }
 
 // the full answer lines (with other spellings) for each question
@@ -130,7 +237,7 @@ function closest(text, lines) {
   return bd <= Math.max(2, Math.floor(n.length / 3)) ? best : -1;
 }
 
-async function rejected(date, day, full, plays) {
+async function rejected(date, day, full, plays, key) {
   const box = document.getElementById("rej");
   box.innerHTML = `<p class="muted">Checking the answers that were not accepted…</p>`;
   const groups = day.questions.map(() => new Map());
@@ -149,17 +256,37 @@ async function rejected(date, day, full, plays) {
       const g = groups[qi].get(n) || { text: t, who: 0 }; g.who++; groups[qi].set(n, g);
     }
   }
+  // answers marked "Not an answer" are kept out of the list (they still score nothing)
+  const dismissed = Object.fromEntries(day.questions.map((q, qi) => [qi, [...(key?.dismissed?.[qi] || [])]]));
+  const hidden = [];
+  groups.forEach((g, qi) => { for (const n of [...g.keys()]) if (dismissed[qi].includes(n)) { hidden.push({ qi, n, ...g.get(n) }); g.delete(n); } });
+  const saveHidden = async () => { await api.saveDismissed(date, dismissed); await dayCard(date); };
+  const hiddenBox = hidden.length ? `<details><summary class="muted">Hidden as "not an answer" (${hidden.length})</summary>
+    <div class="scroll"><table><tbody>${hidden.map((h, i) => `<tr><td>Q${h.qi + 1}</td><td>${esc(h.text)}</td><td>${h.who} ${h.who === 1 ? "player" : "players"}</td>
+    <td><button class="sbtn light" data-unhide="${i}">Show again</button></td></tr>`).join("")}</tbody></table></div></details>` : "";
+  const wireHidden = () => box.querySelectorAll("[data-unhide]").forEach(b => b.onclick = async () => {
+    const h = hidden[b.dataset.unhide]; dismissed[h.qi] = dismissed[h.qi].filter(x => x !== h.n); b.disabled = true; await saveHidden();
+  });
   const total = groups.reduce((a, g) => a + g.size, 0);
-  if (!total) { box.innerHTML = plays.length ? `<p class="muted">No rejected answers on this day.</p>` : ""; return; }
+  if (!total) { box.innerHTML = (plays.length ? `<p class="muted">No rejected answers on this day.</p>` : "") + hiddenBox; wireHidden(); return; }
   const live = now() < day.revealAt;
   box.innerHTML = `<h3>Answers that were not accepted (${total})</h3>
-    <p class="muted">Accept one and every player who typed it gets the points, also after the results are out. The closest existing answer is already picked in the list when there is one.</p>
+    <p class="muted">Most common first. Accept one and every player who typed it gets the points, also after the results are out. The closest existing answer is already picked in the list when there is one. "Not an answer" just hides jokes and nonsense from this list.</p>
     ${live ? `<p class="notice">Students are still playing. Accepting now works, but it's safest after ${new Date(day.revealAt).toTimeString().slice(0, 5)}, when answers close.</p>` : ""}
     ${groups.map((g, qi) => g.size ? `<p><strong>Q${qi + 1}. ${esc(day.questions[qi].q)}</strong></p>
       <div class="scroll"><table><tbody>${[...g.values()].sort((a, b) => b.who - a.who).map((r, i) => `<tr>
         <td>${esc(r.text)}</td><td>${r.who} ${r.who === 1 ? "player" : "players"}</td>
         <td><select data-q="${qi}" data-i="${i}">${(() => { const c = closest(r.text, full[qi]); return `<option value="-1">as a new answer</option>${full[qi].map((l, li) => `<option value="${li}" ${li === c ? "selected" : ""}>as a spelling of: ${esc(canonOf(l))}</option>`).join("")}`; })()}</select></td>
-        <td><button class="sbtn" data-acc="${qi}|${i}">Accept</button></td></tr>`).join("")}</tbody></table></div>` : "").join("")}`;
+        <td><button class="sbtn" data-acc="${qi}|${i}">Accept</button></td>
+        <td><button class="sbtn light" data-nope="${qi}|${i}">Not an answer</button></td></tr>`).join("")}</tbody></table></div>` : "").join("")}
+    ${hiddenBox}`;
+  wireHidden();
+  box.querySelectorAll("[data-nope]").forEach(b => b.onclick = async () => {
+    const [qi, i] = b.dataset.nope.split("|").map(Number);
+    const row = [...groups[qi].entries()].sort((a, b) => b[1].who - a[1].who)[i];
+    dismissed[qi].push(row[0]); b.disabled = true; b.textContent = "Hiding…";
+    await saveHidden();
+  });
   box.querySelectorAll("[data-acc]").forEach(b => b.onclick = async () => {
     const [qi, i] = b.dataset.acc.split("|").map(Number);
     const row = [...groups[qi].values()].sort((a, b) => b.who - a.who)[i];
@@ -268,12 +395,24 @@ async function testCard() {
 }
 
 // ---------------------------------------------------------------- questions
+// the next 10 weekdays: which have questions, which don't
+function upcoming(days) {
+  const have = new Map(days.map(d => [d.date, d]));
+  const list = []; const d = new Date(today + "T12:00:00");
+  while (list.length < 10) { if (d.getDay() % 6) list.push(dateStr(d)); d.setDate(d.getDate() + 1); }
+  const missing = list.filter(x => !have.has(x));
+  return `<div class="${missing.some(x => list.indexOf(x) < 3) ? "notice" : ""}" style="margin:10px 0">
+    <strong>Next school days:</strong> ${list.map(x => have.has(x) ? `<span class="pill">✓ ${esc(niceDate(x).replace(/ \d{4}$/, ""))} · ${esc(have.get(x).subject)}</span>`
+      : `<span class="pill" style="background:#fde3de;color:#9a2f1f">✗ ${esc(niceDate(x).replace(/ \d{4}$/, ""))} · no questions</span>`).join(" ")}
+    ${missing.length ? `<br><span class="muted">Days marked ✗ have no questions yet – ignore holidays.</span>` : ""}</div>`;
+}
 async function daysCard(msg = "") {
   const el = document.getElementById("days");
   const days = (await api.listDays()).sort((a, b) => a.date.localeCompare(b.date));
   el.innerHTML = `<h2>Questions</h2>
     <p>Upload a questions file (.json). Each day has a subject and ${QUESTIONS_PER_DAY} questions; each answer line can list other spellings after a <code>|</code>.</p>
     <div class="row"><input type="file" id="qf" accept=".json,application/json"></div>
+    ${upcoming(days)}
     <div id="qprev">${msg ? `<p class="log" id="qdone">${esc(msg)}</p>` : ""}</div>
     <div class="scroll"><table><thead><tr><th>Date</th><th>Subject</th><th>Questions</th><th>Times</th><th></th></tr></thead><tbody>
     ${days.map(d => `<tr><td>${esc(niceDate(d.date))}<br><span class="muted">${d.date}</span></td><td>${esc(d.subject)}</td>
