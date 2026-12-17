@@ -2,6 +2,7 @@
 <script type="module">
 import { api, boardKey } from "./js/backend.js?v=c1";
 import { norm } from "./js/common.js?v=c1";
+import { teamsOf } from "./js/config.js?v=c1";
 const q = new URLSearchParams(location.search), date = q.get("d"), sc = q.get("s"), cls = q.get("c"), who = norm(q.get("n") || "");
 const o = document.getElementById("o"), out = [];
 try {
@@ -17,6 +18,11 @@ try {
   const me = entries.filter(([k, e]) => norm(e.n).includes(who));
   out.push(`on results board (${cls}): ${entries.length}; matching: ${me.map(([k, e]) => e.n + " answers " + JSON.stringify(e.a)).join("; ") || "NONE"}`);
   out.push(`expected key: ${mine[0] ? boardKey(mine[0].cls, mine[0].name) : "-"}; keys found: ${me.map(([k]) => k).join(", ")}`);
+  for (const school of await api.getSchools()) for (const c of teamsOf(school)) {
+    const ls = await api.listLocks(date, school.id, c);
+    for (const l of ls) if (q.get("n2").split(",").some(w => norm(l.name).includes(norm(w)))) out.push(`ALSO: ${school.id} ${c}: ${l.name}`);
+  }
+  out.push("searched all classes");
 } catch (e) { out.push("ERROR " + e.code + " " + e.message); }
 o.textContent = out.join("\n");
 </script>
