@@ -234,10 +234,13 @@ async function submit(s, text, secs, ci = -1, tries = [], close = false) {
   saveLocal(s);
   show(`<div class="flash ${ci >= 0 ? "ok" : "no"}">${ci >= 0 ? (close ? "Close enough ✓" : "On the trail ✓") : "Time's up"}</div>
     <p class="muted" style="text-align:center">${ci >= 0 ? (close ? "A small spelling slip, but we know what you meant – it counts! The correct spelling is shown in your results at lunch." : "That answer counts. Its height is revealed at lunch.") : "No answer on our map this time – no metres for this one."}</p>`, { small: true, climb: s.qi / QUESTIONS_PER_DAY });
-  for (let tries2 = 0; tries2 < 3; tries2++) {
-    try { await api.saveAnswer({ ...s, date: s.date || date, school: s.school || "rpi" }, qi, ans, s.answers, s.done); break; }
+  let saved = false;
+  for (let tries2 = 0; tries2 < 3 && !saved; tries2++) {
+    try { await api.saveAnswer({ ...s, date: s.date || date, school: s.school || "rpi" }, qi, ans, s.answers, s.done); saved = true; }
     catch (e) { console.error(e); await new Promise(r => setTimeout(r, 800 * (tries2 + 1))); }
   }
+  // weak signal: remember what didn't arrive and keep trying in the background until lunch
+  if (!saved) { s.unsaved = [...new Set([...(s.unsaved || []), qi])]; saveLocal(s); }
   timers.push(setTimeout(() => s.done ? waiting(s) : question(s), close ? 2200 : 1100));
 }
 
@@ -258,6 +261,7 @@ function answerList(s, scored, key) {
 function waiting(s) {
   show(`<span class="chip coral">Climb finished</span><h1>${esc(s.name)}</h1>
     <p>Your answers are in. How high you climbed depends on what everyone else says, so the heights are revealed at <strong>${esc(hhmm(day.revealAt))}</strong> on the TV and here.</p>
+    <div class="notice" id="unsaved" ${s.unsaved?.length ? "" : "hidden"}><strong>Weak connection:</strong> some answers haven't reached the school yet. Keep this page open with internet on – it keeps trying until ${esc(hhmm(day.revealAt))}.</div>
     <div class="total"><span class="sub">Reveal in</span><span class="big" id="cd">–</span></div>
     ${answerList(s)}`, { climb: 1 });
   const tick = () => {
@@ -266,6 +270,23 @@ function waiting(s) {
     if (left <= 0) { clearTimers(); resultsOut(s); }
   };
   tick(); timers.push(setInterval(tick, 1000));
+  if (s.unsaved?.length) { resend(s); timers.push(setInterval(() => resend(s), 10000)); }
+}
+
+// send answers that didn't reach the school because of a bad connection (allowed until answers close)
+let resending = false;
+async function resend(s) {
+  if (resending || !s.unsaved?.length || now() >= day.revealAt) return;
+  resending = true;
+  const box = document.getElementById("unsaved");
+  try {
+    for (const qi of [...s.unsaved]) {
+      await api.saveAnswer({ ...s, date: s.date || date, school: s.school || "rpi" }, qi, s.answers[qi], s.answers, s.done);
+      s.unsaved = s.unsaved.filter(x => x !== qi); saveLocal(s);
+    }
+  } catch (e) { console.error(e); }
+  resending = false;
+  if (box) box.hidden = !s.unsaved.length;
 }
 
 // the moment the results come out: a big button, a buzz and a tab title, for everyone who played
@@ -340,7 +361,9 @@ async function results(s) {
       ${mine && players.length > 1 ? `<div class="standing">
         <div class="rankbig">#${mine.rank}<span> of ${players.length} climbers</span></div>
         <p>You climbed higher than <strong>${pct}%</strong> of players today.${multi ? `<br>#${schoolRank} of ${inSchool.length} at ${esc(sch?.short || sch?.name || "")}.` : ""}</p>
-        ${histogram(players.map(p => p.metres), mine.metres)}</div>` : !mine && players.length && s.done ? `<div class="standing"><p><strong>Your ranking isn't ready yet.</strong> Your answers are saved – your teacher just needs to update today's results. Open this page again later to see your place.</p></div>` : ""}
+        ${histogram(players.map(p => p.metres), mine.metres)}</div>` : !mine && players.length && s.done ? `<div class="standing"><p><strong>You're not in today's ranking.</strong> ${s.unsaved?.length
+          ? "Your phone lost its connection, so some answers never reached the school before the results came out. Your heights here are still real – just not counted for your class today. Tomorrow, stay on the page until it says your answers are in."
+          : "Your answers didn't reach the school's results – probably a connection problem. Show this screen to your teacher."}</p></div>` : ""}
       <div class="streak">${st > 1 ? `<b>🔥 ${st} school days in a row!</b> Come back tomorrow to keep it going.` : "🔥 Day 1 of your streak – climb again tomorrow!"}
         ${rec.newBest ? `<br><b class="best">New personal best!</b>` : rec.best ? `<br>Your best: ${fmtM(rec.best)}` : ""}</div>
       <button class="btn" id="share">Share my climb</button>
