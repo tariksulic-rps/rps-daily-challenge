@@ -233,7 +233,7 @@ async function submit(s, text, secs, ci = -1, tries = [], close = false) {
   s.answers[qi] = ans; s.qi = qi + 1; s.done = s.qi >= QUESTIONS_PER_DAY; s.inQ = -1;
   saveLocal(s);
   show(`<div class="flash ${ci >= 0 ? "ok" : "no"}">${ci >= 0 ? (close ? "Close enough ✓" : "On the trail ✓") : "Time's up"}</div>
-    <p class="muted" style="text-align:center">${ci >= 0 ? (close ? "A small spelling slip, but we know what you meant – it counts! The correct spelling is shown in your results at lunch." : "That answer counts. Its height is revealed at lunch.") : "No answer on our map this time – no metres for this one."}</p>`, { small: true, climb: s.qi / QUESTIONS_PER_DAY });
+    <p class="muted" style="text-align:center">${ci >= 0 ? (close ? "A small spelling slip, but we know what you meant – it counts! The correct spelling is shown in your results at lunch." : "That answer counts. Its height is revealed at lunch.") : "Not on our list this time. Don't worry – teachers check every typed answer, and if yours was right it will still count!"}</p>`, { small: true, climb: s.qi / QUESTIONS_PER_DAY });
   let saved = false;
   for (let tries2 = 0; tries2 < 3 && !saved; tries2++) {
     try { await api.saveAnswer({ ...s, date: s.date || date, school: s.school || "rpi" }, qi, ans, s.answers, s.done); saved = true; }
@@ -251,7 +251,7 @@ function answerList(s, scored, key) {
     const shown = a?.t ? esc(a.t) : "<span class='muted'>no answer</span>";
     if (!r) return `<li><span class="q">${esc(q.q)}</span><span class="a">${shown}</span><span class="pts">${a && a.ci >= 0 ? "✓" : "✗"}</span></li>`;
     const t = r.tier, canon = a && a.ci >= 0 && key?.answers?.[qi]?.[a.ci];
-    const why = t.id === "miss" ? (a?.t ? "Not on the answer list" : "No answer")
+    const why = t.id === "miss" ? (a?.t ? "Not on our list (yet)" : "No answer")
       : t.id === "eagle" ? "Nobody else thought of it!" : `${r.count} climbers gave this answer`;
     return `<li class="t-${t.id}"><span class="q">${esc(q.q)}</span><span class="a">${shown}${canon && norm(canon) !== norm(a.t) ? ` <span class="muted">(${esc(canon)})</span>` : ""}</span>
       <span class="pts">+${t.points}</span><span class="why"><span class="badge">${tierIcon(t.id)} ${t.name}</span> · ${why}</span></li>`;
@@ -263,7 +263,8 @@ function waiting(s) {
     <p>Your answers are in. How high you climbed depends on what everyone else says, so the heights are revealed at <strong>${esc(hhmm(day.revealAt))}</strong> on the TV and here.</p>
     <div class="notice" id="unsaved" ${s.unsaved?.length ? "" : "hidden"}><strong>Weak connection:</strong> some answers haven't reached the school yet. Keep this page open with internet on – it keeps trying until ${esc(hhmm(day.revealAt))}.</div>
     <div class="total"><span class="sub">Reveal in</span><span class="big" id="cd">–</span></div>
-    ${answerList(s)}`, { climb: 1 });
+    ${answerList(s)}
+    ${s.answers.some(a => a?.t && a.ci < 0) ? `<p class="muted">✗ means the answer isn't on our list yet. Our lists can't have everything, so teachers check every typed answer before the results – correct ones get their points.</p>` : ""}`, { climb: 1 });
   const tick = () => {
     const left = day.revealAt - now();
     const el = document.getElementById("cd"); if (el) el.textContent = countdown(left);
@@ -341,7 +342,7 @@ async function results(s) {
   const cards = day.questions.map((q, qi) => {
     const a = s.answers[qi], r = sc.rows[qi], t = r.tier;
     const canon = a && a.ci >= 0 && key?.answers?.[qi]?.[a.ci];
-    const why = t.id === "miss" ? (a?.t ? "Not on the answer list" : "No answer")
+    const why = t.id === "miss" ? (a?.t ? "Not on our list (yet)" : "No answer")
       : t.id === "eagle" ? "Nobody else thought of it!" : `${r.count} climbers gave this answer`;
     return `<li class="card t-${t.id}" data-q="${qi}"><span class="q">${esc(q.q)}</span>
       <span class="a">${a?.t ? esc(a.t) : "<span class='muted'>no answer</span>"}${canon && norm(canon) !== norm(a.t) ? ` <span class="muted">(${esc(canon)})</span>` : ""}</span>
@@ -354,6 +355,7 @@ async function results(s) {
     <div class="stage" id="stage">${mountainsSVG(0, "", "xMidYMax meet")}
       <div class="stagetxt"><span class="sub">You reached</span><span class="big" id="metres">0 m</span></div></div>
     <ul class="answers reveal" id="cards">${cards}</ul>
+    ${s.answers.some(a => a?.t && a.ci < 0) ? `<p class="muted">"Off the trail" answers weren't on our list. Teachers keep checking them – if yours was right, it gets added and your metres go up. Open this page again later to see.</p>` : ""}
     <div class="revealbar" id="rbar"><button class="btn" id="next">Reveal answer 1</button><button class="link" id="all">Show all at once</button></div>
     <div id="after" class="after" hidden>
       <div class="total"><span class="sub">${sc.metres >= TOP_METRES ? "The top of Maglić, the highest peak in Bosnia and Herzegovina" : lm ? `Higher than ${lm.name} (${fmtM(lm.m)})` : "Keep climbing – Igman is at 1,502 m"}</span>
