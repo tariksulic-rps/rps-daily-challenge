@@ -26,12 +26,23 @@ A daily rare-answer challenge for Richmond Park students. Every school day there
 - Typing mistakes of one letter are accepted in answers that are 5 or more letters long.
 - **Class score** is the average height of that class's players. Staff play as their own team and type their name.
 
+## Season, badges, ratings and suggestions
+
+- **Season leaderboard:** the admin page adds up every revealed day between the season's dates (admin → Season leaderboard) into one record, `season/<id>`. It updates by itself when the admin page opens and after answers are accepted. Phones and the TV read that one record and add today's results on top at lunch.
+  - A student's season height is the sum of their daily metres. A class's season height is the sum of its daily average heights.
+  - **Streak:** climbs on game days in a row (days without a climb, like holidays, don't break it).
+  - **Badges** are listed in `js/season.js`.
+- **Question rating:** after the results, phones can rate the day's questions once (too easy, just right, too hard). Admin shows the totals in the day view.
+- **Suggest a question:** after the results, students can send up to 3 questions a day. Only admins can read them (admin → Suggested questions).
+- **Student-made days:** a question can have `"by": "Name, class"`. The phone shows "Question by …", and the TV shows the names (and "student-made" when every question has one).
+
 ## Question file format
 
 ```json
 { "days": {
   "2027-02-01": { "subject": "ICT", "questions": [
-    { "q": "Name a programming language", "answers": ["Python", "JavaScript|JS", "C++|cpp"] }
+    { "q": "Name a programming language", "answers": ["Python", "JavaScript|JS", "C++|cpp"] },
+    { "q": "Name a type of tree", "by": "Amina H., 3B", "answers": ["oak", "birch", "pine"] }
   ] }
 } }
 ```
@@ -50,6 +61,7 @@ css/style.css
 js/config.js     settings: classes, times, tiers, Firebase project
 js/common.js     answer matching, scoring, mountain picture
 js/backend.js    Firebase (and the pretend test database)
+js/season.js     season leaderboard, streaks and badges
 js/play.js  js/tv.js  js/admin.js
 firestore.rules  paste into Firebase console → Firestore → Rules
 vendor/          QR code and spreadsheet libraries

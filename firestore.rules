@@ -65,6 +65,38 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    // ---- season leaderboard: one record per season, worked out on the admin page ----
+    match /season/{id} { allow read: if true; allow write: if isAdmin(); }
+
+    // ---- one-tap rating of the day's questions: one per phone per day, after the reveal ----
+    match /ratings/{id} {
+      allow create: if signedIn()
+        && id == request.resource.data.date + '_' + request.auth.uid
+        && request.resource.data.keys().hasOnly(['date', 'school', 'v', 'at'])
+        && request.resource.data.v in ['easy', 'right', 'hard']
+        && request.resource.data.school is string && request.resource.data.school.size() <= 20
+        && request.resource.data.at == request.time
+        && exists(/databases/$(database)/documents/days/$(request.resource.data.date))
+        && revealed(request.resource.data.date);
+      allow read, delete: if isAdmin();
+    }
+
+    // ---- questions suggested by students: up to 3 per phone per day, only admins can read them ----
+    match /suggestions/{id} {
+      allow create: if signedIn()
+        && id.matches(request.auth.uid + '_[0-9]{8}_[1-3]')
+        && request.resource.data.keys().hasOnly(['school', 'cls', 'name', 'subject', 'q', 'answers', 'uid', 'at'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.at == request.time
+        && request.resource.data.school is string && request.resource.data.school.size() <= 20
+        && request.resource.data.cls is string && request.resource.data.cls.size() <= 20
+        && request.resource.data.name is string && request.resource.data.name.size() <= 60
+        && request.resource.data.subject is string && request.resource.data.subject.size() <= 40
+        && request.resource.data.q is string && request.resource.data.q.size() >= 5 && request.resource.data.q.size() <= 140
+        && request.resource.data.answers is string && request.resource.data.answers.size() <= 2000;
+      allow read, update, delete: if isAdmin();
+    }
+
     // one per phone per day
     match /devlocks/{id} {
       allow create: if signedIn()

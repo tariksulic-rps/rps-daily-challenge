@@ -141,7 +141,7 @@ button { cursor: pointer; }
 .sbtn { border: 0; background: var(--teal); color: #fff; border-radius: 10px; padding: 10px 16px; min-height: 44px; font-weight: 600; }
 .sbtn.coral { background: var(--coral); } .sbtn.light { background: #e6eeee; color: var(--ink); }
 .admin label { display: grid; gap: 4px; font-weight: 600; font-size: 15px; }
-.admin select, .admin textarea, .admin input[type=time], .admin input[type=text] { font-size: 16px; padding: 9px 10px; border: 1px solid var(--teal-3); border-radius: 8px; }
+.admin select, .admin textarea, .admin input[type=time], .admin input[type=date], .admin input[type=text] { font-size: 16px; padding: 9px 10px; border: 1px solid var(--teal-3); border-radius: 8px; }
 .scroll { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; font-size: 15px; }
 th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
@@ -156,3 +156,34 @@ th { color: var(--ink-2); font-weight: 600; }
 @keyframes outpop { from { transform: scale(.85); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes outpulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.04); } }
 @media (prefers-reduced-motion: reduce) { .out, .out .btn { animation: none; } }
+
+/* ---------------- season, badges, rating, suggestions (phone) ---------------- */
+.credit { font-size: 15px; color: var(--teal-2); font-weight: 600; margin-top: -6px; }
+.seasonmini { background: #fff; border: 1px solid var(--line); border-radius: var(--r); padding: 10px 14px; font-size: 16px; }
+.seasonmini .lbl, .seasoncard .lbl, .rate .lbl { display: block; font-size: 14px; color: var(--ink-2); font-weight: 600; }
+.seasoncard { background: #fff; border: 1px solid var(--line); border-radius: var(--r); padding: 14px 16px; display: grid; gap: 10px; }
+.seasoncard .srow { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; text-align: center; }
+.seasoncard .srow b { display: block; font: 700 22px/1.1 "Barlow Condensed", sans-serif; color: var(--teal); white-space: nowrap; }
+.streak[hidden] { display: none; }
+.seasoncard .srow span { font-size: 13px; color: var(--ink-2); }
+.seasoncard .newbadge { margin: 0; font-weight: 700; color: var(--coral); }
+.badges { display: flex; flex-wrap: wrap; gap: 6px; }
+.sbadge { display: inline-flex; align-items: center; gap: 4px; background: #e6eeee; border-radius: 99px; padding: 2px 10px 2px 6px; font-size: 14px; font-weight: 600; color: var(--ink); }
+.sbadge i { font-style: normal; }
+.sbadge.new { background: #fff1d6; box-shadow: 0 0 0 2px var(--amber); animation: outpop .5s ease-out; }
+.slist, .blist { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.slist li { display: grid; grid-template-columns: 2.2em 1fr auto; gap: 8px; align-items: center; background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; }
+.slist li.me { border-color: var(--coral); box-shadow: 0 0 0 2px rgba(232,96,76,.25); }
+.slist .pos { font: 700 20px/1 "Barlow Condensed", sans-serif; color: var(--teal-2); text-align: center; }
+.slist .who small { display: block; font-size: 13px; color: var(--ink-2); }
+.slist .m { font-weight: 700; white-space: nowrap; }
+.blist li { display: grid; grid-template-columns: 2em 1fr auto; gap: 8px; align-items: center; padding: 6px 10px; border-radius: 10px; background: #fff; border: 1px solid var(--line); opacity: .55; }
+.blist li.got { opacity: 1; border-color: var(--amber); }
+.blist i { font-style: normal; font-size: 22px; text-align: center; }
+.blist small { display: block; font-size: 13px; color: var(--ink-2); }
+.rate { background: #fff; border: 1px solid var(--line); border-radius: var(--r); padding: 12px 14px; display: grid; gap: 8px; }
+.rate .rbtns { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.rate .rbtns button { border: 2px solid var(--teal-3); background: #fff; border-radius: 10px; padding: 10px 4px; min-height: 44px; font-weight: 600; }
+.rate .rbtns button.on { background: var(--teal); border-color: var(--teal); color: #fff; }
+.flabel { display: grid; gap: 4px; font-weight: 600; font-size: 15px; }
+textarea.field { font-size: 17px; resize: vertical; }

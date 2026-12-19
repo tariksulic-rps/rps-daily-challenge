@@ -2,6 +2,7 @@ import { STAFF, PLAY_URL, teamsOf } from "./config.js";
 import { now, dateStr, hhmm, at, esc, fmtM, mountainsSVG, niceDate, mergeCounts, rankPlayers, teamAverages } from "./common.js";
 import { api } from "./backend.js";
 import { confetti, sleep, calm } from "./fun.js";
+import { loadSeason, withToday, inSeason, rankSeasonPlayers, rankSeasonClasses } from "./season.js";
 
 const $tv = document.getElementById("tv");
 const date = dateStr();
@@ -48,6 +49,13 @@ function schedule() {
   } else revealView();
 }
 
+// "Student-made day" when every question has a "Question by", otherwise the names of the students who wrote some
+function credits() {
+  const by = [...new Set(day.questions.map(q => q.by).filter(Boolean))];
+  if (!by.length) return "";
+  return (by.length && day.questions.every(q => q.by) ? "Student-made day · questions by " : "Questions by ") + by.join(", ");
+}
+
 // ---------------------------------------------------------------- morning
 function qrSVG() {
   const q = window.qrcode(0, "M");
@@ -63,6 +71,7 @@ function playView() {
       <div class="name">RP Summit${schools.length > 1 ? ` <span class="sch">${esc(school.short || school.name)}</span>` : ""}</div>
       <div class="lbl" style="color:var(--ink-2)">Today's subject</div>
       <div class="subject">${esc(day.subject)}</div>
+      ${credits() ? `<div class="madeby">${esc(credits())}</div>` : ""}
       <div class="qr">${qrSVG()}</div>
       <div class="scan">Scan to climb</div>
       ${mountainsSVG()}
@@ -127,7 +136,7 @@ async function revealView() {
     const total = counts.n?.[qi] || 0;
     c.sort((a, b) => b.n - a.n);
     const eagles = c.filter(x => x.n === 1).map(x => x.name);
-    return { q: q.q, common: c[0], total, eagles: eagles.slice(0, 4), moreEagles: Math.max(0, eagles.length - 4), rarest: c.length > 1 ? c[c.length - 1] : null };
+    return { q: q.q, by: q.by || "", common: c[0], total, eagles: eagles.slice(0, 4), moreEagles: Math.max(0, eagles.length - 4), rarest: c.length > 1 ? c[c.length - 1] : null };
   });
 
   const ranking = `<div class="col"><h2>${multi ? esc(short(school.id)) + " · classes" : "Class ranking"}</h2>${classes.map((c, i) => `
@@ -143,16 +152,28 @@ async function revealView() {
     <div class="lbl" style="margin:-.4vmin 0 .8vmin 2.4em">${x.n} climbers</div>`).join("")}
     <div class="lbl">Average height of each school's climbers</div></div>`;
   const rare = `<div class="col fade"><h2>Rarest answers</h2>${highlights.map(h => `
-    <div class="qh"><span class="qq">${esc(h.q)}</span>
+    <div class="qh"><span class="qq">${esc(h.q)}${h.by ? ` <span class="by">· by ${esc(h.by)}</span>` : ""}</span>
       ${h.common ? `<div class="line"><span class="tag">Most common</span><b>${esc(h.common.name)}</b><span class="lbl">${Math.round(h.common.n / Math.max(1, h.total) * 100)}%</span></div>` : ""}
       <div class="line">${h.eagles.length ? `<span class="tag e">Eagle</span>${h.eagles.map(e => `<b>${esc(e)}</b>`).join(" · ")}${h.moreEagles ? ` <span class="lbl">+${h.moreEagles} more</span>` : ""}`
         : h.rarest ? `<span class="tag">Rarest</span><b>${esc(h.rarest.name)}</b>` : `<span class="lbl">No answers</span>`}</div></div>`).join("")}</div>`;
 
+  let seasonPanel = "";
+  try {
+    const season = withToday(await loadSeason(api), date, players);
+    if (season && inSeason(season, date) && season.days.length) {
+      const sp = rankSeasonPlayers(season).slice(0, 7), sc = rankSeasonClasses(season, school.id).slice(0, 4);
+      seasonPanel = `<div class="col fade"><h2>${esc(season.name)} · season so far</h2>
+        ${sp.map(p => `<div class="top ${p.s === school.id ? "" : "other"}"><span class="pos">${p.rank}</span><span class="who">${esc(p.n)}</span><span class="cl">${multi ? esc(short(p.s)) + " " : ""}${esc(p.k)}</span><span class="m">${fmtM(p.m)}</span></div>`).join("")}
+        <div class="lbl" style="margin-top:1.2vmin">Classes${multi ? " at " + esc(short(school.id)) : ""}: ${sc.map(c => `<b style="color:#fff">${c.rank}. ${esc(c.k)}</b> ${fmtM(c.m)}`).join(" · ")}</div>
+        <div class="lbl">After ${season.days.length} day${season.days.length > 1 ? "s" : ""} · every climb adds up</div></div>`;
+    }
+  } catch (e) { console.error(e); }
+
   $tv.className = "reveal";
-  $tv.innerHTML = `<header><h1>Today's summit · <span>${esc(day.subject)}</span></h1><span class="lbl">${multi ? `${mine.length} climbers here · ${players.length} in all schools` : `${players.length} climbers`} · ${niceDate(date)}</span></header>
+  $tv.innerHTML = `<header><h1>Today's summit · <span>${esc(day.subject)}</span>${credits() && day.questions.every(q => q.by) ? ` <small class="madeby">student-made</small>` : ""}</h1><span class="lbl">${multi ? `${mine.length} climbers here · ${players.length} in all schools` : `${players.length} climbers`} · ${niceDate(date)}</span></header>
     <div class="cols">${ranking}<div id="swap" style="display:contents"></div></div>`;
   status("reveal");
-  const panels = multi && sch.length > 1 ? [topList, schoolsPanel, rare] : [topList, rare];
+  const panels = [topList, ...(multi && sch.length > 1 ? [schoolsPanel] : []), ...(seasonPanel ? [seasonPanel] : []), rare];
   let i = 0;
   const swap = () => { const el = document.getElementById("swap"); if (el) el.innerHTML = panels[i++ % panels.length]; };
   clearInterval(rotate);

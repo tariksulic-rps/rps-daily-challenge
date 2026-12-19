@@ -1,6 +1,7 @@
 import { ROSTER_FILE_FIRST_NUMBER, QUESTIONS_PER_DAY, DEFAULT_TIMES, teamsOf, STAFF } from "./config.js";
 import { now, dateStr, at, esc, norm, buildMatcher, matchAnswer, niceDate, scorePlay, fmtM, mergeCounts, teamAverages, rankPlayers } from "./common.js";
 import { api, MOCK, boardKey } from "./backend.js";
+import { DEFAULT_SEASON, emptySeason, addDay, rankSeasonPlayers, rankSeasonClasses, currentStreak, BADGES } from "./season.js";
 
 const $app = document.getElementById("app");
 const today = dateStr();
@@ -46,6 +47,8 @@ async function dashboard() {
       <a class="sbtn light" href="tv.html${MOCK ? "?mock=1" : ""}" target="_blank">TV page</a>
       <button class="sbtn light" id="out">Sign out</button>`) + `
     <section class="card" id="today"></section>
+    <section class="card" id="season"></section>
+    <section class="card" id="suggest"></section>
     <section class="card" id="test"></section>
     <section class="card" id="days"></section>
     <section class="card" id="rosters"></section>
@@ -53,7 +56,7 @@ async function dashboard() {
     <section class="card" id="settings"></section>
     <section class="card" id="admins"></section>`;
   document.getElementById("out").onclick = async () => { await api.signOut(); location.reload(); };
-  dayCard(today); testCard(); daysCard(); rostersCard(); schoolsCard(); settingsCard(); adminsCard();
+  dayCard(today); seasonCard(true); suggestCard(); testCard(); daysCard(); rostersCard(); schoolsCard(); settingsCard(); adminsCard();
 }
 
 // ---------------------------------------------------------------- one day (today or history)
@@ -96,6 +99,7 @@ async function dayCard(date = viewDate) {
       (${m.slice(0, 6).map(p => esc(p.name)).join(", ")}${m.length > 6 ? "…" : ""}). Their phones show no ranking and the TV leaves them out.
       <div class="row"><button class="sbtn" id="repair">Repair the results</button></div></div>` : ""; })()}
     <div id="turn"></div>
+    <div id="ratings"></div>
     <div id="rej"></div>
     <div id="flags"></div>
     <details ${plays.length ? "" : "open"}><summary>All climbers (${plays.length})</summary>
@@ -121,6 +125,7 @@ async function dayCard(date = viewDate) {
   document.getElementById("xday").onclick = e => exportDays([date], e.target);
   document.getElementById("xweek").onclick = e => exportDays(weekOf(date, days), e.target);
   turnout(plays);
+  ratingsLine(date);
   flags(day, plays, counts);
   await rejected(date, day, full, plays, key);
 }
@@ -324,6 +329,7 @@ function editor(date, day, full) {
     ${day.questions.map((q, qi) => `<details class="qbox" style="border:1px solid #d5e1e3;border-radius:10px;padding:8px 12px;margin:8px 0">
       <summary style="cursor:pointer;font-weight:600">Question ${qi + 1}: ${esc(q.q)} <span class="muted" style="font-weight:400">· ${full[qi].length} answers</span></summary>
       <label>Question text<input type="text" data-qt="${qi}" value="${esc(q.q)}"></label>
+      <label>Question by <span class="muted" style="font-weight:400">(optional: a student's name and class, shown on the TV and phones, for example "Amina H., 3B")</span><input type="text" data-qb="${qi}" value="${esc(q.by || "")}" maxlength="60"></label>
       <label>Accepted answers (${full[qi].length})<textarea data-qa="${qi}" rows="12" style="width:100%;font:15px/1.4 monospace">${esc(full[qi].join("\n"))}</textarea></label></details>`).join("")}
     <div class="row"><button class="sbtn coral" id="esave">Save</button><button class="sbtn light" id="ecancel">Cancel</button></div><p class="log" id="elog"></p>`;
   document.getElementById("ecancel").onclick = () => dayCard(date);
@@ -333,7 +339,8 @@ function editor(date, day, full) {
     e.target.disabled = true; document.getElementById("elog").textContent = "Saving and re-checking every player's answers…";
     const texts = day.questions.map((q, qi) => el.querySelector(`[data-qt="${qi}"]`).value.trim() || q.q);
     const nl = day.questions.map((q, qi) => el.querySelector(`[data-qa="${qi}"]`).value.split("\n").map(x => x.trim()).filter(Boolean));
-    await applyLists(date, day, texts, nl);
+    const bys = day.questions.map((q, qi) => el.querySelector(`[data-qb="${qi}"]`).value.trim());
+    await applyLists(date, day, texts, nl, bys);
     dayCard(date);
   };
 }
@@ -357,9 +364,12 @@ function boardGaps(plays, boards, day) {
 }
 
 // Save new answer lists, re-check every player's answers (including their rejected tries) and recount rarity.
-async function applyLists(date, day, texts, full) {
+async function applyLists(date, day, texts, full, bys = null) {
   const questions = [];
-  for (let qi = 0; qi < full.length; qi++) questions.push({ q: texts[qi], ...(await buildMatcher(full[qi], day.salt)) });
+  for (let qi = 0; qi < full.length; qi++) {
+    const by = (bys ? bys[qi] : day.questions[qi]?.by) || "";
+    questions.push({ q: texts[qi], ...(by ? { by } : {}), ...(await buildMatcher(full[qi], day.salt)) });
+  }
   const key = { answers: Object.fromEntries(full.map((l, i) => [i, l.map(canonOf)])), full: Object.fromEntries(full.map((l, i) => [i, l])) };
   // students may finish while this runs: redo the work until the list of answers stops changing
   const sig = ps => ps.map(p => p.id + ":" + (p.answers || []).map(a => a ? a.t + (a.x || []).length : "-").join(",")).sort().join("|");
@@ -373,6 +383,8 @@ async function applyLists(date, day, texts, full) {
   const { changed, shards, legacy, hasLegacy } = res;
   const oldCounter = (await api.getBoards(date)).legacy;
   await api.saveAnswerLists(date, questions, key, changed, { shards, legacy: oldCounter ? legacy : null });
+  // answers changed on a day of the season: the season totals change too
+  if (seasonMeta && date >= seasonMeta.from && date <= seasonMeta.to && now() >= day.revealAt) buildSeason().then(() => seasonCard()).catch(console.error);
 }
 
 async function rebuild(plays, questions, day) {
@@ -402,6 +414,115 @@ async function rebuild(plays, questions, day) {
     if (answers.length) sh.b[boardKey(p.cls, p.name)] = { n: p.name, k: p.cls, a: answers.map(x => x ? x.ci : -1), t: Math.round(answers.reduce((s, x) => s + (x?.s || 0), 0) * 10) / 10 };
   }
   return { changed, shards, legacy, hasLegacy };
+}
+
+// ---------------------------------------------------------------- season leaderboard
+// The season record adds up every revealed day between the season's dates. It is rebuilt from the scoreboards
+// (one small record per school per day), so it always matches the daily results, also after accepted answers.
+let seasonMeta = null, seasonBusy = null;
+async function buildSeason() {
+  if (seasonBusy) return seasonBusy;
+  seasonBusy = (async () => {
+    seasonMeta ||= { ...DEFAULT_SEASON, ...(await api.getSeasonMeta() || {}) };
+    const days = (await api.listDays()).filter(d => !d.test && d.date >= seasonMeta.from && d.date <= seasonMeta.to && now() >= d.revealAt)
+      .sort((a, b) => a.date.localeCompare(b.date));
+    const boards = await Promise.all(days.map(d => api.getBoards(d.date)));
+    const season = emptySeason(seasonMeta);
+    days.forEach((d, i) => addDay(season, d.date, rankPlayers(boards[i], mergeCounts(boards[i]))));
+    await api.saveSeason(season);
+    return season;
+  })();
+  try { return await seasonBusy; } finally { seasonBusy = null; }
+}
+
+async function seasonCard(auto = false) {
+  const el = document.getElementById("season"); if (!el) return;
+  seasonMeta ||= { ...DEFAULT_SEASON, ...(await api.getSeasonMeta() || {}) };
+  let season = await api.getSeason(seasonMeta.id);
+  // keep it up to date by itself: rebuild when a revealed day of the season is missing
+  if (auto) {
+    const want = (await api.listDays()).filter(d => !d.test && d.date >= seasonMeta.from && d.date <= seasonMeta.to && now() >= d.revealAt).map(d => d.date).sort();
+    if (want.join() !== (season?.days || []).join()) {
+      el.innerHTML = `<h2>Season leaderboard</h2><p class="muted">Adding up the season…</p>`;
+      try { season = await buildSeason(); } catch (e) { console.error(e); }
+    }
+  }
+  const sname = id => { const x = schools.find(s => s.id === id); return x ? (x.short || x.name) : id; };
+  const players = rankSeasonPlayers(season), multi = schools.length > 1;
+  const upd = season?.updatedAt ? new Date(typeof season.updatedAt === "number" ? season.updatedAt : season.updatedAt.toMillis?.() || 0) : null;
+  const badgeCount = Object.fromEntries(BADGES.map(b => [b.id, players.filter(p => p.g?.[b.id]).length]));
+  el.innerHTML = `<h2>Season leaderboard</h2>
+    <p>Points add up over the season: every climb's metres, streaks (school days with a climb in a row) and badges. Phones and the TV show it at lunch.
+      It updates by itself when you open this page and when you accept answers.</p>
+    <div class="row">
+      <label>Season name<input type="text" id="sn" value="${esc(seasonMeta.name)}" size="16"></label>
+      <label>From<input type="date" id="sf" value="${esc(seasonMeta.from)}"></label>
+      <label>To<input type="date" id="st" value="${esc(seasonMeta.to)}"></label>
+      <button class="sbtn" id="ssv">Save season dates</button><button class="sbtn light" id="sup">Update now</button></div>
+    <p class="log" id="slg">${season?.days?.length ? `${season.days.length} days counted (${esc(niceDate(season.days[0]))} – ${esc(niceDate(season.days[season.days.length - 1]))})${upd ? ` · updated ${upd.toLocaleString("en-GB", { dateStyle: "short", timeStyle: "short" })}` : ""}` : `No days counted yet. The season starts on ${esc(niceDate(seasonMeta.from))}.`}</p>
+    ${players.length ? `<div class="row" style="align-items:flex-start">
+      <div style="flex:1 1 320px"><h3>Top climbers</h3><table><tbody>${players.slice(0, 15).map(p => `<tr><td>${p.rank}</td><td>${esc(p.n)}</td><td style="white-space:nowrap">${multi ? esc(sname(p.s)) + " " : ""}${esc(p.k)}</td><td style="white-space:nowrap">${fmtM(p.m)}</td><td>${p.d} climbs · ${p.e} Eagles${currentStreak(season, p) > 1 ? ` · 🔥${currentStreak(season, p)}` : ""}</td></tr>`).join("")}</tbody></table></div>
+      <div style="flex:1 1 260px"><h3>Classes</h3><table><tbody>${rankSeasonClasses(season).slice(0, 20).map(c => `<tr><td>${c.rank}</td><td>${multi ? esc(sname(c.s)) + " " : ""}${esc(c.k)}</td><td>${fmtM(c.m)}</td><td>${c.w} day wins</td></tr>`).join("")}</tbody></table></div></div>
+      <p>Badges: ${BADGES.map(b => `<span class="pill">${b.icon} ${esc(b.name)}: ${badgeCount[b.id]}</span>`).join(" ")}</p>` : ""}`;
+  document.getElementById("ssv").onclick = async () => {
+    const m = { name: document.getElementById("sn").value.trim() || DEFAULT_SEASON.name, from: document.getElementById("sf").value, to: document.getElementById("st").value };
+    if (!m.from || !m.to || m.from > m.to) return (document.getElementById("slg").textContent = "Check the dates: From must be before To.");
+    m.id = norm(m.name) || DEFAULT_SEASON.id;
+    seasonMeta = m;
+    await api.saveSeasonMeta(m);
+    document.getElementById("slg").textContent = "Saved. Adding up the season…";
+    await buildSeason(); seasonCard();
+  };
+  document.getElementById("sup").onclick = async e => {
+    e.target.disabled = true; document.getElementById("slg").textContent = "Adding up the season…";
+    await buildSeason(); seasonCard();
+  };
+}
+
+// ---------------------------------------------------------------- question ratings (one tap on the phones after lunch)
+async function ratingsLine(date) {
+  const box = document.getElementById("ratings"); if (!box) return;
+  let list = [];
+  try { list = await api.listRatings(date); } catch (e) { console.error(e); }
+  if (!list.length) return (box.innerHTML = "");
+  const n = v => list.filter(r => r.v === v).length;
+  const pc = v => Math.round(n(v) / list.length * 100);
+  box.innerHTML = `<p>Students rated the questions (${list.length}): <span class="pill">Too easy ${n("easy")} (${pc("easy")}%)</span>
+    <span class="pill">Just right ${n("right")} (${pc("right")}%)</span> <span class="pill">Too hard ${n("hard")} (${pc("hard")}%)</span></p>`;
+}
+
+// ---------------------------------------------------------------- questions suggested by students
+async function suggestCard(showUsed = false) {
+  const el = document.getElementById("suggest"); if (!el) return;
+  let list = [];
+  try { list = (await api.listSuggestions()).sort((a, b) => (b.at || 0) - (a.at || 0)); } catch (e) { console.error(e); }
+  const sname = id => { const x = schools.find(s => s.id === id); return x ? (x.short || x.name) : id; };
+  const open = list.filter(x => !x.used), used = list.filter(x => x.used);
+  const shown = showUsed ? list : open;
+  el.innerHTML = `<h2>Suggested questions (${open.length} new)</h2>
+    <p>Students send these from their phone after lunch (up to 3 a day). Pick the good ones for a student-made day: in the questions file add
+      <code>"by": "Name, class"</code> to a question, or fill in "Question by" under Edit. Their name then shows on the TV and phones.</p>
+    ${shown.length ? `<div class="scroll"><table><thead><tr><th>From</th><th>Subject</th><th>Question</th><th>Answers</th><th></th></tr></thead><tbody>
+    ${shown.map((x, i) => `<tr style="${x.used ? "opacity:.55" : ""}"><td>${esc(x.name)}<br><span class="muted">${esc(sname(x.school))} ${esc(x.cls)}${x.at ? " · " + esc(new Date(x.at).toLocaleDateString("en-GB")) : ""}</span></td>
+      <td>${esc(x.subject)}</td><td>${esc(x.q)}</td><td><span class="log">${esc(String(x.answers || "").split("\n").filter(Boolean).slice(0, 40).join(", "))}</span></td>
+      <td><div class="row"><button class="sbtn light" data-cp="${i}">Copy for questions file</button>
+        <button class="sbtn light" data-use="${i}">${x.used ? "Not used" : "Mark as used"}</button><button class="sbtn light" data-del="${i}">Delete</button></div></td></tr>`).join("")}
+    </tbody></table></div>` : `<p class="muted">${showUsed ? "No suggestions yet." : "No new suggestions."}</p>`}
+    ${used.length ? `<div class="row"><button class="sbtn light" id="sgall">${showUsed ? "Hide used ones" : `Show used ones (${used.length})`}</button></div>` : ""}
+    <p class="log" id="sglog"></p>`;
+  const all = document.getElementById("sgall"); if (all) all.onclick = () => suggestCard(!showUsed);
+  el.querySelectorAll("[data-cp]").forEach(b => b.onclick = async () => {
+    const x = shown[b.dataset.cp];
+    const answers = String(x.answers || "").split("\n").map(a => a.trim()).filter(Boolean);
+    const json = JSON.stringify({ q: x.q, by: `${x.name}, ${x.cls}`, answers });
+    try { await navigator.clipboard.writeText(json); document.getElementById("sglog").textContent = "Copied. Paste it into a day's \"questions\" list in the questions file, and check the answers first."; }
+    catch { document.getElementById("sglog").textContent = json; }
+  });
+  el.querySelectorAll("[data-use]").forEach(b => b.onclick = async () => { const x = shown[b.dataset.use]; await api.updateSuggestion(x.id, { used: !x.used }); suggestCard(showUsed); });
+  el.querySelectorAll("[data-del]").forEach(b => b.onclick = () => {
+    b.textContent = "Click again to delete"; b.classList.add("coral");
+    b.onclick = async () => { await api.deleteSuggestion(shown[b.dataset.del].id); suggestCard(showUsed); };
+  });
 }
 
 // ---------------------------------------------------------------- test round
@@ -487,12 +608,12 @@ async function daysCard(msg = "") {
         log.textContent += `${date} ${d.subject}… `;
         const salt = randSalt();
         const questions = [];
-        for (const q of d.questions) questions.push({ q: q.q, ...(await buildMatcher(q.answers, salt)) });
+        for (const q of d.questions) questions.push({ q: q.q, ...(q.by ? { by: String(q.by).slice(0, 60) } : {}), ...(await buildMatcher(q.answers, salt)) });
         const key = { answers: Object.fromEntries(d.questions.map((q, i) => [i, q.answers.map(a => a.split("|")[0].trim())])), full: Object.fromEntries(d.questions.map((q, i) => [i, q.answers])) };
         const day = { subject: d.subject, salt, questions, openAt: at(date, settings.openTime), revealAt: at(date, settings.revealTime) };
         await api.importDay(date, day, key);
         const already = await api.listPlays(date).catch(() => []);
-        if (already.length) await applyLists(date, day, d.questions.map(q => q.q), d.questions.map(q => q.answers));
+        if (already.length) await applyLists(date, day, d.questions.map(q => q.q), d.questions.map(q => q.answers), d.questions.map(q => q.by ? String(q.by).slice(0, 60) : ""));
         log.textContent += already.length ? `saved (re-checked ${already.length} players' answers)\n` : "saved\n";
       }
       log.textContent += "Done.";

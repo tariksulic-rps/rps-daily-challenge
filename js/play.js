@@ -1,6 +1,7 @@
 import { STAFF, SECONDS_PER_QUESTION, QUESTIONS_PER_DAY, TIERS, TOP_METRES } from "./config.js";
 import { now, dateStr, hhmm, norm, niceDate, metres, countdown, esc, matchAnswer, matchAnswerInfo, scorePlay, landmark, fmtM, mountainsSVG, tierIcon, mergeCounts, rankPlayers } from "./common.js";
 import { api, boardKey } from "./backend.js";
+import { loadSeason, withToday, inSeason, rankSeasonPlayers, rankSeasonClasses, currentStreak, playerId, badgeChip, BADGES } from "./season.js";
 import { tween, trailPos, confetti, buzz, calm, markPlayed, streak, myStats, recordResult, shareCard, sharePicture } from "./fun.js";
 
 const $screen = document.getElementById("screen");
@@ -10,6 +11,8 @@ const date = dateStr();
 const LS = `rps-play-${date}${new URLSearchParams(location.search).get("dev") || ""}`; // dev: test players in one browser
 let settings, day, me = null, timers = [];
 
+const ME_LS = "rps-me";   // who last climbed on this phone (for the season line on the start screen)
+const lastMe = () => { try { return JSON.parse(localStorage.getItem(ME_LS)); } catch { return null; } };
 const loadLocal = () => { try { return JSON.parse(localStorage.getItem(LS)); } catch { return null; } };
 const saveLocal = s => { try { localStorage.setItem(LS, JSON.stringify(s)); } catch {} };
 const clearTimers = () => { timers.forEach(t => { clearInterval(t); clearTimeout(t); cancelAnimationFrame(t); }); timers = []; };
@@ -55,14 +58,15 @@ function route() {
     return waiting(local);
   }
   if (t >= day.revealAt) return show(`<span class="chip coral">Results are on the TV</span><h1>Today's climb is closed</h1>
-    <p class="muted">Answers were open until ${esc(hhmm(day.revealAt))}. Come back tomorrow for a new subject.</p>`);
+    <p class="muted">Answers were open until ${esc(hhmm(day.revealAt))}. Come back tomorrow for a new subject.</p>
+    <button class="btn ghost" id="seeseason">Season leaderboard</button>`), document.getElementById("seeseason").onclick = () => seasonView(null, null, route);
   home();
 }
 
 function streakLine() {
   const st = streak(date), my = myStats();
   if (!st && !my.best) return "";
-  return `<p class="streak">${st ? `<b>🔥 ${st} school day${st > 1 ? "s" : ""} in a row</b> – keep it going today!` : "Your streak starts again today!"}${my.best ? `<br>Your best climb: ${fmtM(my.best)}` : ""}</p>`;
+  return `<p class="streak" id="localstreak">${st ? `<b>🔥 ${st} school day${st > 1 ? "s" : ""} in a row</b> – keep it going today!` : "Your streak starts again today!"}${my.best ? `<br>Your best climb: ${fmtM(my.best)}` : ""}</p>`;
 }
 
 function home() {
@@ -74,9 +78,27 @@ function home() {
       <li><b>↑</b><span>The fewer people who think of your answer, the higher you climb</span></li>
     </ul>
     ${streakLine()}
+    <div id="seasonline"></div>
     <button class="btn" id="go">Start climbing</button>
     <p class="muted">One climb per person and per phone. Results on the TV at ${esc(hhmm(day.revealAt))}.</p>`);
   document.getElementById("go").onclick = chooseStart;
+  seasonLine();
+}
+
+// "Season: #12 of 240 · 8,450 m · 🔥 6" for whoever last climbed on this phone
+async function seasonLine() {
+  const who = lastMe(); if (!who) return;
+  const season = await loadSeason(api);
+  const el = document.getElementById("seasonline");
+  if (!el || !season || !season.days.length) return;
+  const ranked = rankSeasonPlayers(season), p = ranked.find(x => x.id === playerId(who.school, boardKey(who.cls, who.name)));
+  if (!p) return;
+  const st = currentStreak(season, p);
+  el.innerHTML = `<div class="seasonmini"><span class="lbl">${esc(season.name)} · ${esc(p.n)}</span>
+    <b>#${p.rank}</b> of ${ranked.length} · ${fmtM(p.m)}${st > 1 ? ` · 🔥 ${st} in a row` : ""}${Object.keys(p.g || {}).length ? ` · ${Object.keys(p.g).length} badge${Object.keys(p.g).length > 1 ? "s" : ""}` : ""}
+    <button class="link inline" id="seeseason">Season leaderboard</button></div>`;
+  document.getElementById("seeseason").onclick = () => seasonView(null, null, home);
+  const ls = document.getElementById("localstreak"); if (ls) ls.hidden = true;
 }
 
 // ---------------------------------------------------------------- who are you
@@ -154,6 +176,7 @@ function confirmWho(cls, name) {
       const s = { id, date, school: school.id, cls, name, answers: [], done: false, qi: 0 };
       markPlayed(date);
       saveLocal(s);
+      try { localStorage.setItem(ME_LS, JSON.stringify({ school: school.id, cls, name })); } catch {}
       question(s);
     } catch (err) {
       console.error(err);
@@ -181,6 +204,7 @@ function question(s) {
     <div class="bar"><i id="bar"></i></div>
     <div class="muted">Question ${qi + 1} of ${QUESTIONS_PER_DAY} · ${esc(day.subject)}</div>
     <div class="qtext">${esc(q.q)}</div>
+    ${q.by ? `<div class="credit">Question by ${esc(q.by)}</div>` : ""}
     <input class="field" id="ans" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" placeholder="Type a rare answer" maxlength="60">
     <div class="tryagain" id="msg" hidden></div>
     <button class="btn" id="send">Lock in answer</button>`, { small: true, climb: qi / QUESTIONS_PER_DAY });
@@ -366,13 +390,19 @@ async function results(s) {
         ${histogram(players.map(p => p.metres), mine.metres)}</div>` : !mine && players.length && s.done ? `<div class="standing"><p><strong>You're not in today's ranking.</strong> ${s.unsaved?.length
           ? "Your phone lost its connection, so some answers never reached the school before the results came out. Your heights here are still real – just not counted for your class today. Tomorrow, stay on the page until it says your answers are in."
           : "Your answers didn't reach the school's results – probably a connection problem. Show this screen to your teacher."}</p></div>` : ""}
-      <div class="streak">${st > 1 ? `<b>🔥 ${st} school days in a row!</b> Come back tomorrow to keep it going.` : "🔥 Day 1 of your streak – climb again tomorrow!"}
+      <div class="streak" id="localstreak">${st > 1 ? `<b>🔥 ${st} school days in a row!</b> Come back tomorrow to keep it going.` : "🔥 Day 1 of your streak – climb again tomorrow!"}
         ${rec.newBest ? `<br><b class="best">New personal best!</b>` : rec.best ? `<br>Your best: ${fmtM(rec.best)}` : ""}</div>
+      <div id="seasonbox"></div>
+      ${rateBox()}
       <button class="btn" id="share">Share my climb</button>
       <div id="sharebox"></div>
       <button class="link" id="replay">Replay my climb</button>
       <p class="muted">Class ranking and top climbers are on the TV. New subject tomorrow!</p>
+      <button class="btn ghost" id="suggest">Suggest a question</button>
     </div>`, { small: true });
+  wireRate(mySchool);
+  document.getElementById("suggest").onclick = () => suggestView({ school: mySchool, cls: s.cls, name: s.name }, () => results(s));
+  seasonBox(players, mySchool, myKey, s);
 
   const $m = document.getElementById("metres"), marker = document.querySelector("#stage .climber");
   const moveTo = (fromM, toM, ms) => tween(fromM, toM, ms, v => {
@@ -427,6 +457,113 @@ async function results(s) {
     }
   };
   if (seen) showAll(true);
+}
+
+// ---------------------------------------------------------------- season
+async function seasonBox(players, mySchool, myKey, s) {
+  const el = document.getElementById("seasonbox"); if (!el) return;
+  const saved = await loadSeason(api);
+  const season = withToday(saved, date, players);
+  if (!season || !inSeason(season, date) || !season.days.length) return;
+  const ranked = rankSeasonPlayers(season), p = ranked.find(x => x.id === playerId(mySchool, myKey));
+  if (!p) return;
+  const st = currentStreak(season, p);
+  const earned = Object.entries(p.g || {}).sort((a, b) => b[1].localeCompare(a[1]));
+  const fresh = earned.filter(([, d]) => d === date);
+  el.innerHTML = `<div class="seasoncard">
+    <div class="lbl">${esc(season.name)} · after ${season.days.length} day${season.days.length > 1 ? "s" : ""}</div>
+    <div class="srow"><div><b>#${p.rank}</b><span>of ${ranked.length}</span></div><div><b>${fmtM(p.m)}</b><span>season total</span></div>
+      <div><b>${st > 1 ? "🔥 " + st : st}</b><span>days in a row</span></div><div><b>${p.e}</b><span>Eagles</span></div></div>
+    ${fresh.length ? `<p class="newbadge">New badge${fresh.length > 1 ? "s" : ""}! ${fresh.map(([id]) => badgeChip(id, true)).join(" ")}</p>` : ""}
+    ${earned.length > fresh.length ? `<div class="badges">${earned.filter(([, d]) => d !== date).map(([id]) => badgeChip(id)).join(" ")}</div>` : ""}
+    <p class="muted" style="margin:0">Best day: ${fmtM(p.b)} · ${p.d} climb${p.d > 1 ? "s" : ""} this season · best streak ${p.x}</p>
+    <button class="link" id="seeseason">Season leaderboard and all badges</button></div>`;
+  // the season (saved at school) replaces this phone's own streak count, which only knows this phone
+  const ls = document.getElementById("localstreak"); if (ls) ls.hidden = true;
+  document.getElementById("seeseason").onclick = () => seasonView(season, playerId(mySchool, myKey), () => results(s));
+}
+
+// The whole season: top climbers, classes and every badge.
+async function seasonView(season, myId, back) {
+  show(`<p class="muted">Loading the season…</p>`, { small: true });
+  if (!season) {
+    season = await loadSeason(api);
+    if (season && day && now() >= day.revealAt && inSeason(season, date) && !season.days.includes(date)) {
+      try { const boards = await api.getBoards(date); season = withToday(season, date, rankPlayers(boards, mergeCounts(boards))); } catch (e) { console.error(e); }
+    }
+  }
+  if (!myId) { const who = lastMe(); if (who) myId = playerId(who.school, boardKey(who.cls, who.name)); }
+  const shortOf = id => { const x = schools.find(sc => sc.id === id); return x ? (x.short || x.name) : id; };
+  const multi = schools.length > 1;
+  if (!season || !season.days.length) {
+    show(`<span class="chip">${esc(season?.name || "Season")}</span><h1>Season leaderboard</h1>
+      <p class="muted">The season hasn't started yet${season ? ` – it starts on ${esc(niceDate(season.from))}` : ""}. Every climb adds up from then on.</p>
+      <button class="btn ghost" id="back">Back</button>`, { small: true });
+    return document.getElementById("back").onclick = back;
+  }
+  const ranked = rankSeasonPlayers(season), me = ranked.find(p => p.id === myId);
+  const top = ranked.slice(0, 20);
+  const mySchool = me?.s || lastMe()?.school || schools[0]?.id;
+  const classes = rankSeasonClasses(season, mySchool);
+  show(`<span class="chip">${esc(season.name)} · ${season.days.length} day${season.days.length > 1 ? "s" : ""}</span><h1>Season leaderboard</h1>
+    ${me ? `<p class="notice">You: <b>#${me.rank}</b> of ${ranked.length} · ${fmtM(me.m)} · ${me.d} climb${me.d > 1 ? "s" : ""} · best streak ${me.x}</p>` : ""}
+    <h2>Top climbers</h2>
+    <ol class="slist">${top.map(p => `<li class="${p.id === myId ? "me" : ""}"><span class="pos">${p.rank}</span><span class="who">${esc(p.n)}<small>${multi ? esc(shortOf(p.s)) + " " : ""}${esc(p.k)} · ${p.d} climbs</small></span><span class="m">${fmtM(p.m)}</span></li>`).join("")}</ol>
+    ${me && me.rank > 20 ? `<ol class="slist"><li class="me"><span class="pos">${me.rank}</span><span class="who">${esc(me.n)}<small>${esc(me.k)}</small></span><span class="m">${fmtM(me.m)}</span></li></ol>` : ""}
+    <h2>Classes${multi ? " · " + esc(shortOf(mySchool)) : ""}</h2>
+    <ol class="slist">${classes.map(c => `<li class="${me && c.k === me.k && c.s === me.s ? "me" : ""}"><span class="pos">${c.rank}</span><span class="who">${esc(c.k)}<small>${c.w ? `won ${c.w} day${c.w > 1 ? "s" : ""}` : `${c.d} days`}</small></span><span class="m">${fmtM(c.m)}</span></li>`).join("")}</ol>
+    <p class="muted">A class's season height adds up its average height of every day, so small classes aren't disadvantaged.</p>
+    <h2>Badges</h2>
+    <ul class="blist">${BADGES.map(b => `<li class="${me?.g?.[b.id] ? "got" : ""}"><i>${b.icon}</i><span><b>${esc(b.name)}</b><small>${esc(b.desc)}</small></span>${me?.g?.[b.id] ? "✓" : ""}</li>`).join("")}</ul>
+    <button class="btn ghost" id="back">Back</button>`, { small: true });
+  document.getElementById("back").onclick = back;
+}
+
+// ---------------------------------------------------------------- rating and suggestions
+const RATE_LS = `rps-rated-${date}`;
+function rateBox() {
+  let done = null; try { done = localStorage.getItem(RATE_LS); } catch {}
+  return `<div class="rate" id="rate"><span class="lbl">${done ? "Thanks for rating today's questions!" : "How were today's questions?"}</span>
+    ${done ? "" : `<div class="rbtns"><button data-v="easy">Too easy</button><button data-v="right">Just right</button><button data-v="hard">Too hard</button></div>`}</div>`;
+}
+function wireRate(sch) {
+  document.querySelectorAll("#rate [data-v]").forEach(b => b.onclick = async () => {
+    document.querySelectorAll("#rate [data-v]").forEach(x => x.disabled = true);
+    b.classList.add("on");
+    try { await api.rateDay(date, sch, b.dataset.v); } catch (e) { console.error(e); }
+    try { localStorage.setItem(RATE_LS, b.dataset.v); } catch {}
+    document.querySelector("#rate .lbl").textContent = "Thanks for rating today's questions!";
+  });
+}
+function suggestView(who, back) {
+  show(`<span class="chip">Your question on the TV?</span><h1>Suggest a question</h1>
+    <p class="muted">The best questions from students get their own day, with your name on the TV. Good questions have lots of right answers, like "Name a …".</p>
+    <label class="flabel">Subject<input class="field" id="sg-sub" maxlength="40" placeholder="for example Biology"></label>
+    <label class="flabel">Question<input class="field" id="sg-q" maxlength="140" placeholder="Name a …"></label>
+    <label class="flabel">Right answers (as many as you can, one per line)<textarea class="field" id="sg-a" rows="6" maxlength="2000"></textarea></label>
+    <p class="notice" id="sg-msg" hidden></p>
+    <button class="btn" id="sg-send" disabled>Send to the teachers</button>
+    <button class="btn ghost" id="back">Back</button>`, { small: true });
+  const sub = document.getElementById("sg-sub"), q = document.getElementById("sg-q"), a = document.getElementById("sg-a"), send = document.getElementById("sg-send");
+  const check = () => send.disabled = !(sub.value.trim() && q.value.trim().length >= 5 && a.value.trim());
+  [sub, q, a].forEach(x => x.oninput = check);
+  document.getElementById("back").onclick = back;
+  send.onclick = async () => {
+    send.disabled = true; send.textContent = "Sending…";
+    const msg = document.getElementById("sg-msg");
+    let ok = false;
+    try { ok = await api.addSuggestion({ ...who, date, subject: sub.value.trim(), q: q.value.trim(), answers: a.value.trim() }); } catch (e) { console.error(e); }
+    if (ok) {
+      show(`<h1>Thank you!</h1><p>Your question is with the teachers. If it's chosen, your name will be on the TV that day.</p>
+        <button class="btn" id="more">Suggest another</button><button class="btn ghost" id="back">Back</button>`, { small: true });
+      document.getElementById("more").onclick = () => suggestView(who, back);
+      document.getElementById("back").onclick = back;
+    } else {
+      msg.hidden = false;
+      msg.textContent = "You can send up to 3 questions a day from this phone. Try again tomorrow!";
+      send.textContent = "Send to the teachers";
+    }
+  };
 }
 
 // How everyone's heights spread out, with "you" marked: a little mountain of bars.

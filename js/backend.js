@@ -111,6 +111,25 @@ function firebaseBackend() {
       const q = F.query(F.collection(db, "plays"), F.where("date", "==", date));
       return (await F.getDocs(q)).docs.map(x => ({ id: x.id, ...x.data() }));
     },
+    // ---- season, ratings, suggestions ----
+    async getSeason(id) { return await get("season", id) || null; },
+    async getSeasonMeta() { return await get("settings", "season") || null; },
+    async saveSeasonMeta(m) { await F.setDoc(d("settings", "season"), m); },
+    async rateDay(date, school, v) {
+      try { await F.setDoc(d("ratings", `${date}_${user.uid}`), { date, school, v, at: F.serverTimestamp() }); return true; }
+      catch (e) { if (e.code === "permission-denied") return false; throw e; }
+    },
+    // up to 3 suggestions per phone per day (ids uid_yyyymmdd_1..3)
+    async addSuggestion(x) {
+      const ymd = x.date.replace(/-/g, "");
+      for (let k = 1; k <= 3; k++) {
+        try {
+          await F.setDoc(d("suggestions", `${user.uid}_${ymd}_${k}`), { school: x.school, cls: x.cls, name: x.name, subject: x.subject, q: x.q, answers: x.answers, uid: user.uid, at: F.serverTimestamp() });
+          return true;
+        } catch (e) { if (e.code !== "permission-denied") throw e; }
+      }
+      return false;
+    },
     // ---- admin ----
     async signIn() { user = (await A.signInWithPopup(auth, new A.GoogleAuthProvider())).user; return me(); },
     async signOut() { await A.signOut(auth); user = null; },
@@ -151,6 +170,16 @@ function firebaseBackend() {
       b.update(d("keys", date), { revealAt: T(revealAt) });
       await b.commit();
     },
+    async saveSeason(season) { await F.setDoc(d("season", season.id), { ...season, updatedAt: F.serverTimestamp() }); },
+    async listRatings(date) {
+      const q = F.query(F.collection(db, "ratings"), F.where("date", "==", date));
+      return (await F.getDocs(q)).docs.map(x => x.data());
+    },
+    async listSuggestions() {
+      return (await F.getDocs(F.collection(db, "suggestions"))).docs.map(x => ({ id: x.id, ...x.data(), at: ms(x.data().at) }));
+    },
+    async updateSuggestion(id, data) { await F.updateDoc(d("suggestions", id), data); },
+    async deleteSuggestion(id) { await F.deleteDoc(d("suggestions", id)); },
     async listDays() {
       return (await F.getDocs(F.collection(db, "days"))).docs.map(x => ({ date: x.id, ...x.data(), openAt: ms(x.data().openAt), revealAt: ms(x.data().revealAt) }));
     },
@@ -250,6 +279,29 @@ function mockBackend() {
       if (!admin && !revealed(date)) throw new BackendError("denied");
       return Object.entries(col(load(), "plays")).filter(([, p]) => p.date === date).map(([id, p]) => ({ id, ...p }));
     },
+    async getSeason(id) { return structuredClone(col(load(), "season")[id] || null); },
+    async getSeasonMeta() { return load().settings?.season || null; },
+    async saveSeasonMeta(m) { const db = load(); col(db, "settings").season = m; save(db); },
+    async saveSeason(season) { const db = load(); col(db, "season")[season.id] = { ...season, updatedAt: now() }; save(db); },
+    async rateDay(date, school, v) {
+      const db = load(), id = `${date}_${uid}`;
+      if (!revealed(date) || col(db, "ratings")[id]) return false;
+      col(db, "ratings")[id] = { date, school, v, at: now() }; save(db); return true;
+    },
+    async listRatings(date) { return Object.values(col(load(), "ratings")).filter(r => r.date === date); },
+    async addSuggestion(x) {
+      const db = load(), ymd = x.date.replace(/-/g, "");
+      for (let k = 1; k <= 3; k++) {
+        const id = `${uid}_${ymd}_${k}`;
+        if (col(db, "suggestions")[id]) continue;
+        col(db, "suggestions")[id] = { school: x.school, cls: x.cls, name: x.name, subject: x.subject, q: x.q, answers: x.answers, uid, at: now() };
+        save(db); return true;
+      }
+      return false;
+    },
+    async listSuggestions() { return Object.entries(col(load(), "suggestions")).map(([id, x]) => ({ id, ...x })); },
+    async updateSuggestion(id, data) { const db = load(); Object.assign(col(db, "suggestions")[id], data); save(db); },
+    async deleteSuggestion(id) { const db = load(); delete col(db, "suggestions")[id]; save(db); },
     async signIn() { admin = true; sessionStorage.setItem("rps-mock-admin", "1"); return api.me(); },
     async signOut() { admin = false; sessionStorage.removeItem("rps-mock-admin"); },
     async isAdmin() { return admin && !!col(load(), "admins")[uid]; },
