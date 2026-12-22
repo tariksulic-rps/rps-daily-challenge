@@ -36,8 +36,21 @@ async function boot() {
     return show(`<h1>Can't reach the mountain</h1><p class="muted">Check your internet connection and try again.</p>
       <button class="btn" onclick="location.reload()">Try again</button>`);
   }
+  await forgetIfReset();
   route();
 }
+
+// "Let play again" on the admin page deletes a climb at school. This phone keeps its own copy, so check and forget it too.
+async function forgetIfReset() {
+  const local = loadLocal();
+  if (!local?.id || !day || day.locked || now() >= day.revealAt) return false;
+  try { if (!(await api.wasReset(local.id))) return false; } catch { return false; }   // no internet: keep it
+  try { localStorage.removeItem(LS); localStorage.removeItem(`rps-revealed-${date}`); } catch {}
+  return true;
+}
+document.addEventListener("visibilitychange", async () => {
+  if (!document.hidden && loadLocal()?.done && await forgetIfReset()) location.reload();
+});
 
 function route() {
   const t = now();

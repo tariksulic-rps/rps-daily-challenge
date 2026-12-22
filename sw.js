@@ -1,6 +1,6 @@
 // Lets phones install RP Summit and open it even on a bad connection.
 // Always asks the internet first, so updates show at once. Never touches Firebase, the admin page or the TV page.
-const V = "202612220127";
+const V = "202612221002";
 const CACHE = "rp-summit-" + V;
 self.addEventListener("install", e => { self.skipWaiting(); e.waitUntil(caches.open(CACHE).then(c => c.addAll(["./", "css/style.css", "favicon.svg", "icons/icon-192.png"])).catch(() => {})); });
 self.addEventListener("activate", e => e.waitUntil((async () => {

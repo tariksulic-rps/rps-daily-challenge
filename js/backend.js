@@ -160,6 +160,8 @@ function firebaseBackend() {
       for (const s of await api.getSchools()) b.delete(d("counts", shardId(date, s.id)));
       await b.commit();
     },
+    // true only when the server answers that this climb doesn't exist (any more)
+    async wasReset(id) { return (await get("locks", id)) === null; },
     async resetPlay(p) {
       const b = F.writeBatch(db);
       b.delete(d("plays", p.id)); b.delete(d("locks", p.id)); b.delete(d("devlocks", `${p.date}_${p.uid}`));
@@ -278,6 +280,7 @@ function mockBackend() {
       schoolsOf(db).forEach(s => delete col(db, "counts")[shardId(date, s.id)]);
       save(db);
     },
+    async wasReset(id) { return !col(load(), "locks")[id]; },
     async resetPlay(p) {
       const db = load();
       delete col(db, "plays")[p.id]; delete col(db, "locks")[p.id]; delete col(db, "devlocks")[`${p.date}_${p.uid}`];
