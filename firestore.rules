@@ -97,6 +97,19 @@ service cloud.firestore {
       allow read, update, delete: if isAdmin();
     }
 
+    // ---- reminders: each phone's address for messages, no name in it. Only the phone itself and admins can see it. ----
+    match /push/{uid} {
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['endpoint', 'p256dh', 'auth', 'school', 'at'])
+        && request.resource.data.endpoint is string && request.resource.data.endpoint.size() <= 1000
+        && request.resource.data.endpoint.matches('https://(fcm[.]googleapis[.]com|[a-z0-9.-]+[.]push[.]apple[.]com|updates[.]push[.]services[.]mozilla[.]com|[a-z0-9.-]+[.]notify[.]windows[.]com)/.*')
+        && request.resource.data.p256dh is string && request.resource.data.p256dh.size() <= 100
+        && request.resource.data.auth is string && request.resource.data.auth.size() <= 40
+        && request.resource.data.school is string && request.resource.data.school.size() <= 20
+        && request.resource.data.at == request.time;
+      allow read, delete: if isAdmin() || (signedIn() && request.auth.uid == uid);
+    }
+
     // one per phone per day
     match /devlocks/{id} {
       allow create: if signedIn()

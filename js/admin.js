@@ -54,9 +54,10 @@ async function dashboard() {
     <section class="card" id="rosters"></section>
     <section class="card" id="schools"></section>
     <section class="card" id="settings"></section>
+    <section class="card" id="reminders"></section>
     <section class="card" id="admins"></section>`;
   document.getElementById("out").onclick = async () => { await api.signOut(); location.reload(); };
-  dayCard(today); seasonCard(true); suggestCard(); testCard(); daysCard(); rostersCard(); schoolsCard(); settingsCard(); adminsCard();
+  dayCard(today); seasonCard(true); suggestCard(); testCard(); daysCard(); rostersCard(); schoolsCard(); settingsCard(); remindersCard(); adminsCard();
 }
 
 // ---------------------------------------------------------------- one day (today or history)
@@ -754,6 +755,20 @@ function settingsCard() {
     document.getElementById("slog").textContent = `Saved. ${days.length} upcoming days updated.`;
     daysCard();
   };
+}
+
+// Phone reminders are sent by a small Google Apps Script (notifications/ in the game's repo); this card only shows and pauses it.
+async function remindersCard() {
+  const el = document.getElementById("reminders");
+  const [info, n] = await Promise.all([api.getPushInfo(), api.countPush().catch(() => "?")]);
+  if (!info?.key) { el.innerHTML = `<h2>Phone reminders</h2><p>Not set up yet. Run <code>setup</code> in the reminders script (Google Apps Script) first. Until then, students don't see the switch.</p>`; return; }
+  const h = new Date().getHours(), quiet = Date.now() - (info.checkedAt || 0) > 30 * 60000 && h >= 6 && h < 21;
+  el.innerHTML = `<h2>Phone reminders</h2>
+    <p><strong>${n}</strong> ${n === 1 ? "phone has" : "phones have"} reminders on. They get a message when the climb opens, one hour before it closes (only those who haven't played) and when the results are out (only those who played).</p>
+    ${info.paused ? `<p class="notice">Paused: no reminders are sent.</p>` : quiet ? `<p class="notice">The reminders script hasn't checked in for a while. Open it in Google Apps Script and run <code>setup</code> again.</p>` : ""}
+    <p class="muted">Last sent: ${esc(info.last || "nothing yet")}</p>
+    <div class="row"><button class="sbtn ${info.paused ? "" : "light"}" id="ppause">${info.paused ? "Send reminders again" : "Pause reminders"}</button></div>`;
+  document.getElementById("ppause").onclick = async e => { e.target.disabled = true; await api.pausePush(!info.paused); remindersCard(); };
 }
 
 function adminsCard() {

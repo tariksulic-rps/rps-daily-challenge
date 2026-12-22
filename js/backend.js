@@ -111,6 +111,12 @@ function firebaseBackend() {
       const q = F.query(F.collection(db, "plays"), F.where("date", "==", date));
       return (await F.getDocs(q)).docs.map(x => ({ id: x.id, ...x.data() }));
     },
+    // ---- reminders: this phone's address for messages (push/<uid>), no name in it ----
+    async getPushInfo() { return await get("settings", "push") || null; },
+    async savePush(x) { await F.setDoc(d("push", user.uid), { ...x, at: F.serverTimestamp() }); },
+    async deletePush() { await F.deleteDoc(d("push", user.uid)); },
+    async countPush() { return (await F.getCountFromServer(F.collection(db, "push"))).data().count; },
+    async pausePush(paused) { await F.setDoc(d("settings", "push"), { paused }, { merge: true }); },
     // ---- season, ratings, suggestions ----
     async getSeason(id) { return await get("season", id) || null; },
     async getSeasonMeta() { return await get("settings", "season") || null; },
@@ -230,6 +236,11 @@ function mockBackend() {
     me() { return { uid, email: admin ? "admin@example.com" : "", anonymous: !admin }; },
     async getSettings() { return { ...DEFAULT_TIMES, ...(load().settings?.main || {}) }; },
     async getSchools() { return schoolsOf(load()); },
+    async getPushInfo() { return load().settings?.push || null; },
+    async savePush(x) { const db = load(); col(db, "push")[uid] = { ...x, at: now() }; save(db); },
+    async deletePush() { const db = load(); delete col(db, "push")[uid]; save(db); },
+    async countPush() { return Object.keys(col(load(), "push")).length; },
+    async pausePush(paused) { const db = load(); Object.assign(col(db, "settings").push ||= {}, { paused }); save(db); },
     async getDay(date) {
       await wait(); const x = col(load(), "days")[date];
       if (!x) return null;

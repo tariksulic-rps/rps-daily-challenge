@@ -1,5 +1,5 @@
 import { STAFF, SECONDS_PER_QUESTION, QUESTIONS_PER_DAY, TIERS, TOP_METRES } from "./config.js";
-import { now, dateStr, hhmm, norm, niceDate, metres, countdown, esc, matchAnswer, matchAnswerInfo, scorePlay, landmark, fmtM, mountainsSVG, tierIcon, mergeCounts, rankPlayers } from "./common.js";
+import { now, dateStr, at, hhmm, norm, niceDate, metres, countdown, esc, matchAnswer, matchAnswerInfo, scorePlay, landmark, fmtM, mountainsSVG, tierIcon, mergeCounts, rankPlayers } from "./common.js";
 import { api, boardKey } from "./backend.js";
 import { loadSeason, withToday, inSeason, rankSeasonPlayers, rankSeasonClasses, currentStreak, playerId, badgeChip, BADGES } from "./season.js";
 import { tween, trailPos, confetti, buzz, calm, markPlayed, streak, myStats, recordResult, shareCard, sharePicture } from "./fun.js";
@@ -24,6 +24,7 @@ function hero(climb = null, small = false) {
 function show(html, opts = {}) {
   clearTimers();
   hero(opts.climb ?? null, opts.small);
+  document.body.dataset.screen = opts.small ? "busy" : "calm";   // the install card only shows on calm screens
   $screen.innerHTML = html;
   window.scrollTo(0, 0);
 }
@@ -39,6 +40,7 @@ async function boot() {
       <button class="btn" onclick="location.reload()">Try again</button>`);
   }
   route();
+  window.rpsReady = true; document.dispatchEvent(new Event("rps-ready"));   // app.js may now show the reminders switch
 }
 
 function route() {
@@ -46,8 +48,13 @@ function route() {
   const local = loadLocal();
   if (!day) return show(`<span class="chip">No climb today</span><h1>The trail is closed</h1>
     <p class="muted">There is a new climb every school day. See you tomorrow!</p>`);
-  if (day.locked || t < day.openAt) return show(`<span class="chip">Opens at ${esc(settings.openTime)}</span><h1>Not open yet</h1>
-    <p class="muted">Today's climb opens at ${esc(settings.openTime)}. Scan the QR code on the TV again then.</p>`);
+  if (day.locked || t < day.openAt) {
+    // open by itself at the start time (a few seconds late, so not every phone asks at once)
+    const opens = (day.openAt || at(date, settings.openTime)) + 3000 + Math.random() * 12000;
+    if (t < opens) setTimeout(() => timers.push(setInterval(() => { if (now() >= opens) location.reload(); }, 2000)));
+    return show(`<span class="chip">Opens at ${esc(settings.openTime)}</span><h1>Not open yet</h1>
+    <p class="muted">Today's climb opens at ${esc(settings.openTime)}. This page opens by itself then.</p>`);
+  }
 
   if (local?.id) {
     if (!local.done && t < day.revealAt + 120000) return resume(local);
@@ -108,6 +115,7 @@ const SCHOOL_LS = "rps-school";
 function chooseStart() {
   const wanted = new URLSearchParams(location.search).get("s") || (() => { try { return localStorage.getItem(SCHOOL_LS); } catch { return null; } })();
   school = schools.find(x => x.id === wanted) || (schools.length === 1 ? schools[0] : null);
+  if (school) try { localStorage.setItem(SCHOOL_LS, school.id); } catch {}   // so the app remembers it too
   school ? pickClass() : pickSchool();
 }
 function pickSchool() {
@@ -417,6 +425,7 @@ async function results(s) {
     document.getElementById("rbar").hidden = true;
     const after = document.getElementById("after");
     after.hidden = false;
+    document.body.dataset.screen = "calm";
     if (!instant) { after.classList.add("rise"); if (eagles || rec.newBest || sc.metres >= TOP_METRES) setTimeout(() => confetti(), 300); }
     try { localStorage.setItem(SEEN, "1"); } catch {}
   };
