@@ -44,6 +44,9 @@ export const TIERS = [
 ];
 export const MISS = { id: "miss", name: "Off the trail", points: 0 };
 
+// Class goal: when this share of a class climbs, the class's average height of the day gets extra metres.
+export const CLASS_GOAL = { share: 0.7, metres: 100 };
+
 // Points turn into metres: a perfect day reaches the top of Maglić.
 export const TOP_METRES = 2386;
 export const LANDMARKS = [

@@ -1,7 +1,7 @@
-import { STAFF, SECONDS_PER_QUESTION, QUESTIONS_PER_DAY, TIERS, TOP_METRES } from "./config.js";
-import { now, dateStr, at, hhmm, norm, niceDate, metres, countdown, esc, matchAnswer, matchAnswerInfo, scorePlay, landmark, fmtM, mountainsSVG, tierIcon, mergeCounts, rankPlayers } from "./common.js";
-import { api, boardKey } from "./backend.js";
-import { loadSeason, withToday, inSeason, rankSeasonPlayers, rankSeasonClasses, currentStreak, playerId, badgeChip, BADGES } from "./season.js";
+import { CLASS_GOAL, STAFF, SECONDS_PER_QUESTION, QUESTIONS_PER_DAY, TIERS, TOP_METRES } from "./config.js";
+import { now, dateStr, at, hhmm, norm, niceDate, metres, countdown, esc, matchAnswer, matchAnswerInfo, scorePlay, landmark, fmtM, mountainsSVG, tierIcon, mergeCounts, rankPlayers, goalNeeds, classSize } from "./common.js";
+import { api, boardKey, claimId, cleanCode } from "./backend.js";
+import { loadSeason, withToday, inSeason, rankSeasonPlayers, rankSeasonClasses, currentStreak, saverActive, playerId, badgeChip, BADGES } from "./season.js";
 import { tween, trailPos, confetti, buzz, calm, markPlayed, streak, myStats, recordResult, shareCard, sharePicture } from "./fun.js";
 
 const $screen = document.getElementById("screen");
@@ -11,8 +11,11 @@ const date = dateStr();
 const LS = `rps-play-${date}${new URLSearchParams(location.search).get("dev") || ""}`; // dev: test players in one browser
 let settings, day, me = null, timers = [];
 
-const ME_LS = "rps-me";   // who last climbed on this phone (for the season line on the start screen)
-const lastMe = () => { try { return JSON.parse(localStorage.getItem(ME_LS)); } catch { return null; } };
+// Who this phone belongs to: { id, uid, school, cls, name, pin }. Kept on the phone and checked by the database rules.
+const ME_LS = "rps-me", MEMBER_LS = "rps-member";
+let who = null, member = false;
+const setWho = w => { who = w; try { w ? localStorage.setItem(ME_LS, JSON.stringify(w)) : localStorage.removeItem(ME_LS); } catch {} };
+const lastMe = () => who;
 const loadLocal = () => { try { return JSON.parse(localStorage.getItem(LS)); } catch { return null; } };
 const saveLocal = s => { try { localStorage.setItem(LS, JSON.stringify(s)); } catch {} };
 const clearTimers = () => { timers.forEach(t => { clearInterval(t); clearTimeout(t); cancelAnimationFrame(t); }); timers = []; };
@@ -39,13 +42,55 @@ async function boot() {
     return show(`<h1>Can't reach the mountain</h1><p class="muted">Check your internet connection and try again.</p>
       <button class="btn" onclick="location.reload()">Try again</button>`);
   }
+  await whoAmI();
   route();
   window.rpsReady = true; document.dispatchEvent(new Event("rps-ready"));   // app.js may now show the reminders switch
+}
+
+// The school code from the QR code (?c=), and the name this phone has. Both are remembered.
+async function whoAmI() {
+  const url = new URL(location.href), code = url.searchParams.get("c"), app = url.searchParams.get("me");
+  const known = k => { try { return localStorage.getItem(k); } catch { return null; } };
+  member = known(MEMBER_LS) === me.uid;
+  try {
+    if (!member) member = !!(await api.membership());
+    if (!member && code) member = await api.join(code);
+    if (member) localStorage.setItem(MEMBER_LS, me.uid);
+  } catch (e) { console.error(e); }
+  try { const w = JSON.parse(known(ME_LS)); if (w?.uid === me.uid && w.pin) who = w; } catch {}
+  if (!who && member) try { const w = await api.myName(); if (w) setWho(w); } catch (e) { console.error(e); }
+  if (!who && member && app) moving = app;
+  // keep the code out of the address bar, so a shared link doesn't give it away
+  if (code || app) { url.searchParams.delete("c"); url.searchParams.delete("me"); url.searchParams.delete("d"); history.replaceState(null, "", url); }
+}
+let moving = null;   // the name to bring into the freshly installed iPhone app
+
+// Student names are only for people from school: ask for the school code once.
+function needMember(next, back = route) {
+  if (member) return next();
+  show(`<h1>School code</h1><p>This game is only for our schools. Scan the QR code on the TV, or type the school code written next to it. You do this only once.</p>
+    <input class="field pinfield" id="sc" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="8" placeholder="ABC234" aria-label="School code">
+    <p class="notice" id="pmsg" hidden>That isn't the school code. Look at the TV again.</p>
+    <button class="btn" id="ok">Continue</button><button class="link" id="back">Back</button>`, { small: true });
+  const f = document.getElementById("sc"), ok = document.getElementById("ok"), msg = document.getElementById("pmsg");
+  f.oninput = () => msg.hidden = true;
+  document.getElementById("back").onclick = back;
+  ok.onclick = async () => {
+    ok.disabled = true;
+    try { member = await api.join(cleanCode(f.value)); } catch (e) { console.error(e); }
+    ok.disabled = false;
+    if (!member) { msg.hidden = false; return f.focus(); }
+    try { localStorage.setItem(MEMBER_LS, me.uid); } catch {}
+    if (!who) try { const w = await api.myName(); if (w) setWho(w); } catch {}
+    next();
+  };
+  f.focus();
 }
 
 function route() {
   const t = now();
   const local = loadLocal();
+  if (moving && !who) { const id = moving; return moveName(id, "", () => { moving = null; route(); }); }
   if (!day) return show(`<span class="chip">No climb today</span><h1>The trail is closed</h1>
     <p class="muted">There is a new climb every school day. See you tomorrow!</p>`);
   if (day.locked || t < day.openAt) {
@@ -64,10 +109,17 @@ function route() {
     }
     return waiting(local);
   }
-  if (t >= day.revealAt) return show(`<span class="chip coral">Results are on the TV</span><h1>Today's climb is closed</h1>
-    <p class="muted">Answers were open until ${esc(hhmm(day.revealAt))}. Come back tomorrow for a new subject.</p>
-    <button class="btn ghost" id="seeseason">Season leaderboard</button>`), document.getElementById("seeseason").onclick = () => seasonView(null, null, route);
+  if (who && t >= day.revealAt) return elsewhere().then(ok => ok || closed());
+  if (t >= day.revealAt) return closed();
   home();
+  // climbed today on another phone? then there's nothing to start here
+  if (who) api.hasPlayed(date, who.id).then(yes => { if (yes && document.getElementById("go")) already(); }).catch(() => {});
+}
+function closed() {
+  show(`<span class="chip coral">Results are on the TV</span><h1>Today's climb is closed</h1>
+    <p class="muted">Answers were open until ${esc(hhmm(day.revealAt))}. Come back tomorrow for a new subject.</p>
+    <button class="btn ghost" id="seeseason">Season leaderboard</button>`);
+  document.getElementById("seeseason").onclick = () => needMember(() => seasonView(null, null, route));
 }
 
 function streakLine() {
@@ -78,6 +130,7 @@ function streakLine() {
 
 function home() {
   show(`<span class="chip">Today · ${esc(day.subject)}</span>
+    ${who ? `<p class="hello"><b>${esc(who.name)}</b> · ${esc(who.cls)}</p>` : ""}
     <h1>How rare is your answer?</h1>
     <ul class="rules">
       <li><b>${QUESTIONS_PER_DAY}</b><span>questions about <strong>${esc(day.subject)}</strong>, each with many right answers</span></li>
@@ -86,15 +139,35 @@ function home() {
     </ul>
     ${streakLine()}
     <div id="seasonline"></div>
+    <div id="classline"></div>
     <button class="btn" id="go">Start climbing</button>
-    <p class="muted">One climb per person and per phone. Results on the TV at ${esc(hhmm(day.revealAt))}.</p>`);
-  document.getElementById("go").onclick = chooseStart;
-  seasonLine();
+    <p class="muted">One climb per person and per phone. Results on the TV at ${esc(hhmm(day.revealAt))}.</p>
+    ${who ? `<p class="me"><button class="link" id="mycode">My code</button> <button class="link" id="notme">Not you?</button></p><p class="notice" id="meinfo" hidden></p>` : ""}`);
+  document.getElementById("go").onclick = who ? start : () => needMember(chooseStart, home);
+  if (who) {
+    const info = document.getElementById("meinfo"), tell = html => { info.innerHTML = html; info.hidden = false; };
+    document.getElementById("mycode").onclick = () => tell(`Your code is <b class="pin">${esc(who.pin)}</b>. It moves your name to a new phone. Don't share it.`);
+    document.getElementById("notme").onclick = () => { tell(`This phone belongs to ${esc(who.name)}. If you have your own code, <button class="link inline" id="swap">bring your name here</button>. If you chose the wrong name, ask your ICT teacher to release it.`); document.getElementById("swap").onclick = chooseStart; };
+  }
+  if (member) { seasonLine(); classLine(who); }
+}
+
+// "3B: 9 of 23 have climbed. 8 more for the class bonus!"
+async function classLine(w) {
+  if (!w || w.cls === STAFF) return;
+  try {
+    const size = classSize(await api.getSizes(), w.school, w.cls); if (!size) return;
+    const n = await api.countClass(date, w.school, w.cls), need = goalNeeds(n, size);
+    const el = document.getElementById("classline"); if (!el) return;
+    el.innerHTML = `<div class="classgoal"><div><b>${esc(w.cls)}</b> ${n} of ${size} have climbed today</div>
+      <div class="track"><i style="width:${Math.min(100, Math.round(n / size * 100))}%"></i><u style="left:${CLASS_GOAL.share * 100}%"></u></div>
+      <small>${need ? `${need} more ${need === 1 ? "climber" : "climbers"} and the whole class gets +${CLASS_GOAL.metres} m. Tell your friends!` : `Class goal reached: +${CLASS_GOAL.metres} m for ${esc(w.cls)}!`}</small></div>`;
+  } catch (e) { console.warn(e); }
 }
 
 // "Season: #12 of 240 · 8,450 m · 🔥 6" for whoever last climbed on this phone
 async function seasonLine() {
-  const who = lastMe(); if (!who) return;
+  if (!who) return;
   const season = await loadSeason(api);
   const el = document.getElementById("seasonline");
   if (!el || !season || !season.days.length) return;
@@ -103,6 +176,7 @@ async function seasonLine() {
   const st = currentStreak(season, p);
   el.innerHTML = `<div class="seasonmini"><span class="lbl">${esc(season.name)} · ${esc(p.n)}</span>
     <b>#${p.rank}</b> of ${ranked.length} · ${fmtM(p.m)}${st > 1 ? ` · 🔥 ${st} in a row` : ""}${Object.keys(p.g || {}).length ? ` · ${Object.keys(p.g).length} badge${Object.keys(p.g).length > 1 ? "s" : ""}` : ""}
+    ${saverActive(season, p) && st > 1 ? `<br>You missed a day. Your streak saver keeps the streak if you climb today.` : ""}
     <button class="link inline" id="seeseason">Season leaderboard</button></div>`;
   document.getElementById("seeseason").onclick = () => seasonView(null, null, home);
   const ls = document.getElementById("localstreak"); if (ls) ls.hidden = true;
@@ -171,30 +245,92 @@ function staffName() {
   nm.focus();
 }
 
+// First time: this phone takes the name and gets a 4-digit code. The code moves the name to another phone.
 function confirmWho(cls, name) {
+  const back = cls === STAFF ? staffName : () => pickName(cls);
   show(`<span class="chip">${esc(school.short || school.name)} · ${esc(cls)}</span><h1>${esc(name)}</h1>
-    <p class="notice">Is this you? You can climb only once today, and this phone can't be used again today.</p>
-    <button class="btn" id="yes">Yes, start the timer</button>
+    <p class="notice">Is this you? This phone will remember the name for the whole season, and nobody else can climb with it. Check it carefully.</p>
+    <button class="btn" id="yes">Yes, this is me</button>
     <button class="btn ghost" id="no">No, go back</button>`, { small: true });
-  document.getElementById("no").onclick = cls === STAFF ? staffName : () => pickName(cls);
+  document.getElementById("no").onclick = back;
   document.getElementById("yes").onclick = async e => {
-    e.target.disabled = true; e.target.textContent = "Starting…";
+    e.target.disabled = true; e.target.textContent = "One moment…";
     try {
-      const id = await api.startPlay(date, school.id, cls, name);
-      const s = { id, date, school: school.id, cls, name, answers: [], done: false, qi: 0 };
-      markPlayed(date);
-      saveLocal(s);
-      try { localStorage.setItem(ME_LS, JSON.stringify({ school: school.id, cls, name })); } catch {}
-      question(s);
+      setWho(await api.claimName(school.id, cls, name));
+      pinView();
     } catch (err) {
+      if (err.code === "taken") return moveName(claimId(school.id, cls, name), name, back);
       console.error(err);
-      const msg = err.code === "taken" ? `<strong>${esc(name)}</strong> has already climbed today.`
-        : err.code === "device" ? "This phone has already been used for today's climb, or the climb is closed."
+      const msg = err.code === "phone" ? "This phone already belongs to another name. Ask your ICT teacher to release it."
         : "Something went wrong. Check your internet and try again.";
-      show(`<h2>Can't start</h2><p class="notice">${msg}</p><button class="btn ghost" id="b">Back</button>`, { small: true });
-      document.getElementById("b").onclick = () => location.reload();
+      show(`<h2>Can't use this name</h2><p class="notice">${msg}</p><button class="btn ghost" id="b">Back</button>`, { small: true });
+      document.getElementById("b").onclick = home;
     }
   };
+}
+function pinView() {
+  show(`<span class="chip">${esc(who.cls)}</span><h1>Your code is <span class="pin">${esc(who.pin)}</span></h1>
+    <p>Take a screenshot. You need this code if you get a new phone, or when you install the app on an iPhone. Don't share it: with your code, somebody else could climb as you.</p>
+    <button class="btn" id="next">Got it</button>`, { small: true });
+  document.getElementById("next").onclick = start;
+}
+// The name already belongs to a phone: the code brings it here.
+function moveName(id, name, back) {
+  show(`<h1>${name ? esc(name) : "Welcome to the app"}</h1>
+    <p>${name ? "This name is already used on another phone. If it's you, type your 4-digit code to move it here." : "Type your 4-digit code and this app will know who you are."}</p>
+    <input class="field pinfield" id="pin" inputmode="numeric" autocomplete="off" maxlength="4" placeholder="0000" aria-label="Your 4-digit code">
+    <p class="notice" id="pmsg" hidden></p>
+    <button class="btn" id="ok" disabled>${name ? "Move my name here" : "Continue"}</button>
+    <p class="muted">Forgot your code? On your old phone, tap "My code" on the start screen. Or ask your ICT teacher.</p>
+    <button class="link" id="back">${name ? "Back" : "Skip"}</button>`, { small: true });
+  const pin = document.getElementById("pin"), ok = document.getElementById("ok"), msg = document.getElementById("pmsg");
+  pin.oninput = () => { pin.value = pin.value.replace(/\D/g, ""); ok.disabled = pin.value.length !== 4; msg.hidden = true; };
+  document.getElementById("back").onclick = back;
+  ok.onclick = async () => {
+    ok.disabled = true;
+    let mine = null, text = "That code isn't right for this name. Check it and try again.";
+    try { mine = await api.takeName(id, pin.value); } catch (e) { console.error(e); text = "Something went wrong. Check your internet and try again."; }
+    if (!mine) { msg.textContent = text; msg.hidden = false; pin.value = ""; return pin.focus(); }
+    setWho(mine);
+    route();
+  };
+  pin.focus();
+}
+
+async function start() {
+  show(`<p class="muted">Starting…</p>`, { small: true });
+  try {
+    const id = await api.startPlay(date, who.school, who.cls, who.name);
+    const s = { id, date, school: who.school, cls: who.cls, name: who.name, answers: [], done: false, qi: 0 };
+    markPlayed(date);
+    saveLocal(s);
+    question(s);
+  } catch (err) {
+    console.error(err);
+    if (err.code === "taken") return already();
+    // the name may have moved to another phone since the last visit
+    const mine = err.code === "device" ? await api.myName().catch(() => who) : who;
+    if (!mine) setWho(null);
+    const msg = !mine ? "Your name has moved to another phone. Choose your name again and type your code to bring it back."
+      : err.code === "device" ? "This phone has already been used for today's climb, or the climb is closed."
+      : "Something went wrong. Check your internet and try again.";
+    show(`<h2>Can't start</h2><p class="notice">${msg}</p><button class="btn ghost" id="b">Back</button>`, { small: true });
+    document.getElementById("b").onclick = () => location.reload();
+  }
+}
+// This student climbed today on another phone (or in the browser, before installing the app)
+function already() {
+  show(`<span class="chip coral">Climb finished</span><h1>${esc(who.name)}</h1>
+    <p>You've already climbed today, on another phone or in the browser. Your results will be here at <strong>${esc(hhmm(day.revealAt))}</strong>.</p>
+    <div class="total"><span class="sub">Reveal in</span><span class="big" id="cd">–</span></div>`, { climb: 1 });
+  const tick = () => { const left = day.revealAt - now(); document.getElementById("cd").textContent = countdown(left); if (left <= 0) { clearTimers(); elsewhere(); } };
+  tick(); timers.push(setInterval(tick, 1000));
+}
+async function elsewhere() {
+  const p = await api.getPlay(date, who.id).catch(() => null);
+  if (!p?.answers?.length) return false;
+  const s = { id: `${date}_${who.id}`, date, school: who.school, cls: who.cls, name: who.name, answers: p.answers, done: true, qi: QUESTIONS_PER_DAY };
+  saveLocal(s); resultsOut(s); return true;
 }
 
 // ---------------------------------------------------------------- questions
@@ -296,6 +432,7 @@ function waiting(s) {
     <div class="notice" id="unsaved" ${s.unsaved?.length ? "" : "hidden"}><strong>Weak connection:</strong> some answers haven't reached the school yet. Keep this page open with internet on – it keeps trying until ${esc(hhmm(day.revealAt))}.</div>
     <div class="total"><span class="sub">Reveal in</span><span class="big" id="cd">–</span></div>
     ${answerList(s)}
+    <div id="classline"></div>
     ${s.answers.some(a => a?.t && a.ci < 0) ? `<p class="muted">✗ means the answer isn't on our list yet. Our lists can't have everything, so teachers check every typed answer before the results – correct ones get their points.</p>` : ""}`, { climb: 1 });
   const tick = () => {
     const left = day.revealAt - now();
@@ -303,6 +440,7 @@ function waiting(s) {
     if (left <= 0) { clearTimers(); resultsOut(s); }
   };
   tick(); timers.push(setInterval(tick, 1000));
+  classLine(s); timers.push(setInterval(() => { if (!document.hidden) classLine(s); }, 5 * 60000));
   if (s.unsaved?.length) { resend(s); timers.push(setInterval(() => resend(s), 10000)); }
 }
 
@@ -390,6 +528,7 @@ async function results(s) {
     ${s.answers.some(a => a?.t && a.ci < 0) ? `<p class="muted">"Off the trail" answers weren't on our list. Teachers keep checking them – if yours was right, it gets added and your metres go up. Open this page again later to see.</p>` : ""}
     <div class="revealbar" id="rbar"><button class="btn" id="next">Reveal answer 1</button><button class="link" id="all">Show all at once</button></div>
     <div id="after" class="after" hidden>
+      ${key?.fact ? `<div class="fact"><span class="lbl">Did you know?</span><p>${esc(key.fact)}</p></div>` : ""}
       <div class="total"><span class="sub">${sc.metres >= TOP_METRES ? "The top of Maglić, the highest peak in Bosnia and Herzegovina" : lm ? `Higher than ${lm.name} (${fmtM(lm.m)})` : "Keep climbing – Igman is at 1,502 m"}</span>
         <span class="big">${fmtM(sc.metres)}</span><span class="sub">${sc.total} points${eagles ? ` · ${eagles} Eagle${eagles > 1 ? "s" : ""}` : ""}</span></div>
       ${mine && players.length > 1 ? `<div class="standing">
@@ -501,7 +640,7 @@ async function seasonView(season, myId, back) {
       try { const boards = await api.getBoards(date); season = withToday(season, date, rankPlayers(boards, mergeCounts(boards))); } catch (e) { console.error(e); }
     }
   }
-  if (!myId) { const who = lastMe(); if (who) myId = playerId(who.school, boardKey(who.cls, who.name)); }
+  if (!myId) { if (who) myId = playerId(who.school, boardKey(who.cls, who.name)); }
   const shortOf = id => { const x = schools.find(sc => sc.id === id); return x ? (x.short || x.name) : id; };
   const multi = schools.length > 1;
   if (!season || !season.days.length) {
@@ -521,7 +660,8 @@ async function seasonView(season, myId, back) {
     ${me && me.rank > 20 ? `<ol class="slist"><li class="me"><span class="pos">${me.rank}</span><span class="who">${esc(me.n)}<small>${esc(me.k)}</small></span><span class="m">${fmtM(me.m)}</span></li></ol>` : ""}
     <h2>Classes${multi ? " · " + esc(shortOf(mySchool)) : ""}</h2>
     <ol class="slist">${classes.map(c => `<li class="${me && c.k === me.k && c.s === me.s ? "me" : ""}"><span class="pos">${c.rank}</span><span class="who">${esc(c.k)}<small>${c.w ? `won ${c.w} day${c.w > 1 ? "s" : ""}` : `${c.d} days`}</small></span><span class="m">${fmtM(c.m)}</span></li>`).join("")}</ol>
-    <p class="muted">A class's season height adds up its average height of every day, so small classes aren't disadvantaged.</p>
+    <p class="muted">A class's season height adds up its average height of every day, so small classes aren't disadvantaged. When ${CLASS_GOAL.share * 100}% of a class climbs, it gets +${CLASS_GOAL.metres} m that day.</p>
+    <p class="muted">Streak saver: one missed day a month doesn't break your streak.</p>
     <h2>Badges</h2>
     <ul class="blist">${BADGES.map(b => `<li class="${me?.g?.[b.id] ? "got" : ""}"><i>${b.icon}</i><span><b>${esc(b.name)}</b><small>${esc(b.desc)}</small></span>${me?.g?.[b.id] ? "✓" : ""}</li>`).join("")}</ul>
     <button class="btn ghost" id="back">Back</button>`, { small: true });

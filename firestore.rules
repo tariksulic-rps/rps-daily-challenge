@@ -8,6 +8,15 @@ service cloud.firestore {
     function isAdmin() {
       return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
     }
+    // Student names are only for phones and TVs that know the school code (members/<uid>), and for admins.
+    function isMember() {
+      return signedIn() && (exists(/databases/$(database)/documents/members/$(request.auth.uid)) || isAdmin());
+    }
+    // does this phone hold the name?
+    function holdsName(claim) {
+      return exists(/databases/$(database)/documents/claims/$(claim))
+        && get(/databases/$(database)/documents/claims/$(claim)).data.uid == request.auth.uid;
+    }
     function day(date) { return get(/databases/$(database)/documents/days/$(date)).data; }
     function isOpen(date) {
       return exists(/databases/$(database)/documents/days/$(date))
@@ -37,7 +46,52 @@ service cloud.firestore {
 
     // ---- set up by the admin page ----
     match /settings/{id} { allow read: if true; allow write: if isAdmin(); }
-    match /rosters/{cls}  { allow read: if signedIn(); allow write: if isAdmin(); }
+    match /rosters/{cls}  { allow read: if isMember(); allow write: if isAdmin(); }
+
+    // ---- the school code ----
+    match /secrets/{id} { allow read, write: if isAdmin(); }
+    match /members/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['code', 'at'])
+        && request.resource.data.at == request.time
+        && request.resource.data.code == get(/databases/$(database)/documents/secrets/join).data.code;
+      allow list, delete: if isAdmin();
+    }
+
+    // ---- names: each name belongs to one phone. Its 4-digit code (pin) moves it to another phone. ----
+    match /claims/{id} {
+      allow get: if isAdmin() || (signedIn() && resource != null && resource.data.uid == request.auth.uid);
+      allow list, delete: if isAdmin();
+      allow create: if isMember()
+        && request.resource.data.keys().hasOnly(['school', 'cls', 'name', 'uid', 'pin', 'at'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.at == request.time
+        && request.resource.data.pin is string && request.resource.data.pin.matches('[0-9]{4}')
+        && request.resource.data.school is string && request.resource.data.school.size() <= 20
+        && request.resource.data.cls is string && request.resource.data.cls.size() <= 20
+        && request.resource.data.name is string && request.resource.data.name.size() <= 60
+        && id.matches(request.resource.data.school + '_.*')
+        // one name per phone, unless its old name has moved to another phone or was released
+        && (!exists(/databases/$(database)/documents/players/$(request.auth.uid))
+            || !holdsName(get(/databases/$(database)/documents/players/$(request.auth.uid)).data.claim))
+        && getAfter(/databases/$(database)/documents/players/$(request.auth.uid)).data.claim == id;
+      // moving a name: "proof" must be the name's code plus the new phone's own id, so it can't be left out
+      allow update: if isMember()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uid', 'proof', 'at'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.at == request.time
+        && request.resource.data.proof == resource.data.pin + '_' + request.auth.uid
+        && getAfter(/databases/$(database)/documents/players/$(request.auth.uid)).data.claim == id;
+    }
+    match /players/{uid} {
+      allow get: if isAdmin() || (signedIn() && request.auth.uid == uid);
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['claim', 'at'])
+        && request.resource.data.claim is string
+        && getAfter(/databases/$(database)/documents/claims/$(request.resource.data.claim)).data.uid == request.auth.uid;
+      allow list, delete: if isAdmin();
+    }
 
     // questions + hidden answer map: readable from the moment the day opens
     match /days/{date} {
@@ -52,21 +106,21 @@ service cloud.firestore {
     // Scoreboards: counts/<date>_<school> (each school's answers of the day, filled in as people play)
     // and counts/<date> (the single counter used before schools existed). Readable after the reveal.
     match /counts/{id} {
-      allow read: if isAdmin() || (resource != null && revealed(resource.data.get('date', id)));
+      allow read: if isAdmin() || (resource != null && isMember() && revealed(resource.data.get('date', id)));
       allow create: if isAdmin() || (
-        signedIn()
+        isMember()
         && request.resource.data.keys().hasOnly(['date', 'n', 'c', 'b'])
         && id.matches(request.resource.data.date + '_[a-z0-9]+')
         && exists(/databases/$(database)/documents/days/$(request.resource.data.date))
         && stillSaving(request.resource.data.date));
       allow update: if isAdmin() || (
-        signedIn() && stillSaving(resource.data.get('date', id))
+        isMember() && stillSaving(resource.data.get('date', id))
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['n', 'c', 'b']));
       allow delete: if isAdmin();
     }
 
     // ---- season leaderboard: one record per season, worked out on the admin page ----
-    match /season/{id} { allow read: if true; allow write: if isAdmin(); }
+    match /season/{id} { allow read: if isMember(); allow write: if isAdmin(); }
 
     // ---- one-tap rating of the day's questions: one per phone per day, after the reveal ----
     match /ratings/{id} {
@@ -118,9 +172,9 @@ service cloud.firestore {
       allow read: if isAdmin();
       allow delete: if isAdmin();
     }
-    // one per student per day (public, so the name list can grey out who has played)
+    // one per student per day (so the name list can grey out who has played)
     match /locks/{id} {
-      allow read: if true;
+      allow read: if isMember();
       allow create: if signedIn()
         && request.resource.data.keys().hasOnly(['date', 'school', 'cls', 'name', 'at'])
         && id.matches(request.resource.data.date + '_.*')
@@ -133,12 +187,14 @@ service cloud.firestore {
     match /plays/{id} {
       allow read: if isAdmin()
         || (signedIn() && resource.data.uid == request.auth.uid)
-        || revealed(resource.data.date);
+        || (isMember() && revealed(resource.data.date));
       allow create: if signedIn()
         && request.resource.data.uid == request.auth.uid
         && request.resource.data.done == false
         && request.resource.data.answers.size() == 0
-        && request.resource.data.keys().hasOnly(['date', 'school', 'cls', 'name', 'uid', 'answers', 'done', 'at'])
+        && request.resource.data.keys().hasOnly(['date', 'school', 'cls', 'name', 'claim', 'uid', 'answers', 'done', 'at'])
+        && id == request.resource.data.date + '_' + request.resource.data.claim
+        && holdsName(request.resource.data.claim)
         && isOpen(request.resource.data.date)
         && existsAfter(/databases/$(database)/documents/locks/$(id));
       allow update: if isAdmin() || signedIn()

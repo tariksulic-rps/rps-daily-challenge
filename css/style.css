@@ -205,3 +205,16 @@ body[data-screen="calm"] .install:not(:empty) { display: grid; grid-template-col
 .install .onoff .link { display: inline; padding: 10px 4px; }
 .install .muted { grid-column: 1 / -1; }
 .install .muted[hidden] { display: none; }
+
+/* names, codes, class goal, daily fact */
+.pin { font-family: "Barlow Condensed", sans-serif; color: var(--coral); letter-spacing: .06em; }
+.pinfield { text-align: center; font-size: 30px; letter-spacing: .2em; font-weight: 700; }
+.hello { margin: 0 0 -6px; color: var(--ink-2); } .hello b { color: var(--teal); }
+.me { display: flex; justify-content: center; gap: 8px; margin: 0; }
+.classgoal, .fact { background: #fff; border: 1px solid var(--line); border-radius: var(--r); padding: 12px 16px; display: grid; gap: 8px; }
+.classgoal .track { position: relative; height: 12px; border-radius: 99px; background: #e3ecee; }
+.classgoal .track i { display: block; height: 100%; border-radius: 99px; background: var(--teal-3); }
+.classgoal .track u { position: absolute; top: -3px; bottom: -3px; width: 3px; background: var(--coral); }
+.classgoal small { font-size: 15px; color: var(--ink-2); }
+.fact { border-left: 5px solid var(--amber); } .fact .lbl { font-weight: 700; color: var(--teal); } .fact p { margin: 0; }
+.notice[hidden] { display: none; }

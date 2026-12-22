@@ -11,6 +11,13 @@ const params = new URLSearchParams(location.search);
 if (params.has("mock")) sessionStorage.setItem("rps-mock", params.get("mock"));
 export const MOCK = sessionStorage.getItem("rps-mock") === "1";
 export const playId = (date, school, cls, name) => `${date}_${school}_${slug(cls)}_${slug(name)}`;
+// a name belongs to one phone at a time: claims/<school>_<class>_<name>
+export const claimId = (school, cls, name) => `${school}_${slug(cls)}_${slug(name)}`;
+const CODE_ABC = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+export const cleanCode = c => String(c || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 12);
+const rnd = n => crypto.getRandomValues(new Uint32Array(1))[0] % n;
+const newJoinCode = () => Array.from({ length: 6 }, () => CODE_ABC[rnd(CODE_ABC.length)]).join("");
+const newPin = () => String(rnd(10000)).padStart(4, "0");
 export const boardKey = (cls, name) => `${slug(cls)}~${slug(name)}`;
 const shardId = (date, school) => `${date}_${school}`;
 // Richmond Park International's class lists were saved before schools existed (rosters/1A …)
@@ -80,7 +87,7 @@ function firebaseBackend() {
       const t = F.serverTimestamp();
       b.set(d("devlocks", `${date}_${user.uid}`), { date, at: t });
       b.set(d("locks", id), { date, school, cls, name, at: t });
-      b.set(d("plays", id), { date, school, cls, name, uid: user.uid, answers: [], done: false, at: t });
+      b.set(d("plays", id), { date, school, cls, name, claim: claimId(school, cls, name), uid: user.uid, answers: [], done: false, at: t });
       try { await b.commit(); return id; }
       catch (e) {
         if (e.code !== "permission-denied") throw e;
@@ -97,6 +104,54 @@ function firebaseBackend() {
       b.set(d("counts", shardId(p.date, p.school)), data, { merge: true });
       await b.commit();
     },
+    // ---- the school code: a phone that knows it may read student names (members/<uid>) ----
+    async membership() { return (await get("members", user.uid))?.code || null; },
+    async join(code) {
+      try { await F.setDoc(d("members", user.uid), { code: cleanCode(code), at: F.serverTimestamp() }); return true; }
+      catch (e) { if (e.code === "permission-denied") return false; throw e; }
+    },
+    async ensureJoinCode() {
+      const x = await get("secrets", "join"); if (x?.code) return x.code;
+      return api.changeJoinCode();
+    },
+    async changeJoinCode() { const code = newJoinCode(); await F.setDoc(d("secrets", "join"), { code }); return code; },
+    // ---- whose phone is this: a name belongs to one phone, and a 4-digit code moves it to another ----
+    async myName() {
+      const p = await get("players", user.uid); if (!p) return null;
+      const c = await get("claims", p.claim); if (!c) return null;       // moved to another phone, or released
+      return { id: p.claim, uid: user.uid, school: c.school, cls: c.cls, name: c.name, pin: c.pin };
+    },
+    async claimName(school, cls, name) {
+      const id = claimId(school, cls, name), pin = newPin(), b = F.writeBatch(db), t = F.serverTimestamp();
+      b.set(d("claims", id), { school, cls, name, uid: user.uid, pin, at: t });
+      b.set(d("players", user.uid), { claim: id, at: t });
+      try { await b.commit(); return { id, uid: user.uid, school, cls, name, pin }; }
+      catch (e) {
+        if (e.code !== "permission-denied") throw e;
+        const mine = await api.myName();
+        if (mine?.id === id) return mine;
+        throw new BackendError(mine ? "phone" : "taken");
+      }
+    },
+    async takeName(id, pin) {
+      const b = F.writeBatch(db), t = F.serverTimestamp();
+      b.update(d("claims", id), { uid: user.uid, proof: `${pin}_${user.uid}`, at: t });
+      b.set(d("players", user.uid), { claim: id, at: t });
+      try { await b.commit(); } catch (e) { if (e.code === "permission-denied" || e.code === "not-found") return null; throw e; }
+      return api.myName();
+    },
+    async listNames() { return (await F.getDocs(F.collection(db, "claims"))).docs.map(x => ({ id: x.id, ...x.data(), at: ms(x.data().at) })); },
+    async releaseName(c) { const b = F.writeBatch(db); b.delete(d("claims", c.id)); b.delete(d("players", c.uid)); await b.commit(); },
+    // has this student climbed on a day (on any phone)? And their answers, once the results are out.
+    async hasPlayed(date, id) { return !!(await get("locks", `${date}_${id}`)); },
+    async getPlay(date, id) { return await get("plays", `${date}_${id}`) || null; },
+    async countClass(date, school, cls) {
+      const q = F.query(F.collection(db, "locks"), F.where("date", "==", date), F.where("school", "==", school), F.where("cls", "==", cls));
+      return (await F.getCountFromServer(q)).data().count;
+    },
+    async getSizes() { return (await get("settings", "sizes"))?.map || {}; },
+    async saveSizes(map) { await F.setDoc(d("settings", "sizes"), { map }); },
+    async saveFact(date, fact) { const b = F.writeBatch(db); b.update(d("keys", date), { fact }); b.update(d("days", date), { fact: !!fact }); await b.commit(); },
     // every school's scoreboard for a day (+ the old single counter of days before schools existed)
     async getBoards(date) {
       const schools = await api.getSchools();
@@ -236,6 +291,37 @@ function mockBackend() {
     me() { return { uid, email: admin ? "admin@example.com" : "", anonymous: !admin }; },
     async getSettings() { return { ...DEFAULT_TIMES, ...(load().settings?.main || {}) }; },
     async getSchools() { return schoolsOf(load()); },
+    async membership() { const db = load(); return admin || !db.secrets?.join ? "open" : col(db, "members")[uid]?.code || null; },
+    async join(code) { const db = load(); if (cleanCode(code) !== db.secrets?.join?.code) return false; col(db, "members")[uid] = { code: cleanCode(code) }; save(db); return true; },
+    async ensureJoinCode() { return load().secrets?.join?.code || api.changeJoinCode("MCKTST"); },
+    async changeJoinCode(code = newJoinCode()) { const db = load(); col(db, "secrets").join = { code }; save(db); return code; },
+    async myName() {
+      const db = load(), p = col(db, "players")[uid], c = p && col(db, "claims")[p.claim];
+      return c && c.uid === uid ? { id: p.claim, uid, school: c.school, cls: c.cls, name: c.name, pin: c.pin } : null;
+    },
+    async claimName(school, cls, name) {
+      await wait();
+      const id = claimId(school, cls, name), mine = await api.myName(), db = load();
+      if (mine?.id === id) return mine;
+      if (mine) throw new BackendError("phone");
+      if (col(db, "claims")[id]) throw new BackendError("taken");
+      col(db, "claims")[id] = { school, cls, name, uid, pin: newPin(), at: now() }; col(db, "players")[uid] = { claim: id }; save(db);
+      return api.myName();
+    },
+    async takeName(id, pin) {
+      await wait();
+      const db = load(), c = col(db, "claims")[id];
+      if (!c || c.pin !== pin) return null;
+      c.uid = uid; col(db, "players")[uid] = { claim: id }; save(db); return api.myName();
+    },
+    async listNames() { return Object.entries(col(load(), "claims")).map(([id, c]) => ({ id, ...c })); },
+    async releaseName(c) { const db = load(); delete col(db, "claims")[c.id]; delete col(db, "players")[c.uid]; save(db); },
+    async hasPlayed(date, id) { return !!col(load(), "locks")[`${date}_${id}`]; },
+    async getPlay(date, id) { const p = col(load(), "plays")[`${date}_${id}`]; return p && (p.uid === uid || revealed(date)) ? structuredClone(p) : null; },
+    async countClass(date, school, cls) { return (await api.listLocks(date, school, cls)).length; },
+    async getSizes() { return load().settings?.sizes || {}; },
+    async saveSizes(map) { const db = load(); col(db, "settings").sizes = map; save(db); },
+    async saveFact(date, fact) { const db = load(); col(db, "keys")[date].fact = fact; col(db, "days")[date].fact = !!fact; save(db); },
     async getPushInfo() { return load().settings?.push || null; },
     async savePush(x) { const db = load(); col(db, "push")[uid] = { ...x, at: now() }; save(db); },
     async deletePush() { const db = load(); delete col(db, "push")[uid]; save(db); },
@@ -248,6 +334,7 @@ function mockBackend() {
       return x;
     },
     async getRoster(school, cls) {
+      if (!(await api.membership())) throw new BackendError("member");
       const r = col(load(), "rosters");
       return (r[`${school}_${cls}`] || (school === LEGACY_SCHOOL ? r[cls] : null))?.names || [];
     },
@@ -263,6 +350,7 @@ function mockBackend() {
       if (!day || now() < day.openAt || now() >= day.revealAt) throw new BackendError("device");
       if (col(db, "devlocks")[`${date}_${uid}`]) throw new BackendError("device");
       if (col(db, "locks")[id]) throw new BackendError("taken");
+      if (col(db, "claims")[claimId(school, cls, name)]?.uid !== uid) throw new BackendError("device");
       col(db, "devlocks")[`${date}_${uid}`] = { date };
       col(db, "locks")[id] = { date, school, cls, name, at: now() };
       col(db, "plays")[id] = { date, school, cls, name, uid, answers: [], done: false };

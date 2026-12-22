@@ -1,4 +1,4 @@
-import { TIERS, MISS, TOP_METRES, LANDMARKS, QUESTIONS_PER_DAY } from "./config.js";
+import { TIERS, MISS, TOP_METRES, LANDMARKS, QUESTIONS_PER_DAY, CLASS_GOAL } from "./config.js";
 
 // ---------- time ----------
 // Test helpers: ?date=2026-12-16&time=10:30 pretends it is that moment.
@@ -166,6 +166,15 @@ export function teamAverages(players, keyFn) {
   const m = new Map();
   players.forEach(p => { const k = keyFn(p); const x = m.get(k) || { key: k, sum: 0, n: 0 }; x.sum += p.metres; x.n++; m.set(k, x); });
   return [...m.values()].map(x => ({ ...x, avg: Math.round(x.sum / x.n) })).sort((a, b) => b.avg - a.avg || b.n - a.n);
+}
+
+// sizes: how many students each class has ({"rpi|1A": 23}). Classes that reached the class goal get the extra metres.
+export const classSize = (sizes, school, cls) => sizes?.[`${school}|${cls}`] || 0;
+export const reachedGoal = (n, size) => size > 0 && n / size >= CLASS_GOAL.share;
+export const goalNeeds = (n, size) => Math.max(0, Math.ceil(size * CLASS_GOAL.share - 1e-9) - n);
+export function withGoal(list, school, sizes) {
+  return list.map(x => { const goal = reachedGoal(x.n, classSize(sizes, school, x.key)); return { ...x, goal, avg: x.avg + (goal ? CLASS_GOAL.metres : 0) }; })
+    .sort((a, b) => b.avg - a.avg || b.n - a.n);
 }
 
 export const metres = points => Math.round(points / (100 * QUESTIONS_PER_DAY) * TOP_METRES);

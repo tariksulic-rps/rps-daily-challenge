@@ -3,6 +3,8 @@
 // read a single document. Phones and TVs add today's results on top themselves at lunch, so the season is
 // up to date the moment results come out, even before the admin page has saved it.
 import { TOP_METRES } from "./config.js";
+import { reachedGoal, classSize } from "./common.js";
+import { CLASS_GOAL } from "./config.js";
 
 // Default season (the admin page can change it under "Season").
 export const DEFAULT_SEASON = { id: "spring-2027", name: "Spring 2027", from: "2027-02-01", to: "2027-06-11" };
@@ -29,16 +31,34 @@ export const playerId = (school, key) => `${school}|${key}`;
 export const classId = (school, cls) => `${school}|${cls}`;
 
 export function emptySeason(meta) {
-  return { id: meta.id, name: meta.name, from: meta.from, to: meta.to, days: [], p: {}, c: {} };
+  return { id: meta.id, name: meta.name, from: meta.from, to: meta.to, days: [], p: {}, c: {}, w: null, ch: {} };
 }
+// the Monday of a date's week
+export function mondayOf(date) {
+  const d = new Date(date + "T12:00:00"); d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+// Streak saver: one missed game day a month doesn't break a streak.
+// Given how the season stands (days = game days so far), would a climb on the next game day continue the player's streak?
+function keeps(days, p) {
+  const i = days.indexOf(p.l), missed = days.length - 1 - i;
+  if (i < 0 || missed > 1) return null;
+  if (!missed) return { saver: null };
+  const month = days[days.length - 1].slice(0, 7);
+  return p.v === month ? null : { saver: month };
+}
+export const saverActive = (season, p) => !!keeps(season.days, p)?.saver;
 export const inSeason = (season, date) => !!season && date >= season.from && date <= season.to;
 
 // Add one revealed day. `players` comes from rankPlayers() (every climber of all schools, with metres, rows and rank).
-// Days must be added in date order. Returns the season (changed in place).
-export function addDay(season, date, players) {
+// Days must be added in date order. sizes = students per class (for the class goal). Returns the season (changed in place).
+export function addDay(season, date, players, sizes = {}) {
   if (season.days.includes(date) || !players.length) return season;
-  const prev = season.days[season.days.length - 1] || null;
+  const before = season.days.slice();
   season.days.push(date);
+  const mon = mondayOf(date);
+  if (season.w?.mon !== mon) season.w = { mon, n: 0, p: {}, c: {} };
+  const week = season.w; week.n++;
   // players
   for (const t of players) {
     const id = playerId(t.school, t.key);
@@ -48,7 +68,10 @@ export function addDay(season, date, players) {
     p.d += 1;
     p.e += t.rows.filter(r => r.tier.id === "eagle").length;
     p.b = Math.max(p.b, t.metres);
-    p.r = p.l && p.l === prev ? p.r + 1 : 1;     // streak: game days in a row (days without a climb don't break it)
+    const k = p.l ? keeps(before, p) : null;     // streak: game days in a row (days without a climb don't break it)
+    p.r = k ? p.r + 1 : 1;
+    if (k?.saver) p.v = k.saver;
+    week.p[id] = (week.p[id] || 0) + t.metres;
     p.x = Math.max(p.x, p.r);
     p.l = date;
     for (const b of BADGES) if (!p.g[b.id] && b.test(p, t)) p.g[b.id] = date;
@@ -62,21 +85,29 @@ export function addDay(season, date, players) {
   }
   for (const [id, x] of teams) {
     const c = season.c[id] ||= { s: x.s, k: x.k, m: 0, d: 0, w: 0 };
-    c.m += Math.round(x.sum / x.n);
+    x.avg = Math.round(x.sum / x.n);
+    if (reachedGoal(x.n, classSize(sizes, x.s, x.k))) { x.avg += CLASS_GOAL.metres; c.g = (c.g || 0) + 1; }
+    c.m += x.avg;
     c.d += 1;
+    week.c[id] = (week.c[id] || 0) + x.avg;
   }
   // the class that won the day (per school) gets a day win
   const bySchool = new Map();
   for (const [id, x] of teams) {
-    const avg = x.sum / x.n, best = bySchool.get(x.s);
+    const avg = x.avg, best = bySchool.get(x.s);
     if (!best || avg > best.avg) bySchool.set(x.s, { id, avg });
   }
   for (const { id } of bySchool.values()) season.c[id].w += 1;
+  // champions of the week (they change until its last game day): best class and climber per school
+  const champs = season.ch[mon] = { last: date, days: week.n, c: {}, p: {} };
+  const best = (from, to, info) => Object.entries(from).forEach(([id, m]) => { const x = info(id); if (!to[x.s] || m > to[x.s].m) to[x.s] = { ...x, m }; });
+  best(week.c, champs.c, id => ({ s: season.c[id].s, k: season.c[id].k }));
+  best(week.p, champs.p, id => ({ s: season.p[id].s, k: season.p[id].k, n: season.p[id].n }));
   return season;
 }
 
-// A player's current streak: only if they climbed on the latest game day of the season.
-export const currentStreak = (season, p) => p && p.l === season.days[season.days.length - 1] ? p.r : 0;
+// A player's current streak: alive if they climbed on the latest game day, or if the streak saver covers it.
+export const currentStreak = (season, p) => p && keeps(season.days, p) ? p.r : 0;
 
 export function rankSeasonPlayers(season) {
   const list = Object.entries(season?.p || {}).map(([id, p]) => ({ id, ...p }));
@@ -94,7 +125,7 @@ export function rankSeasonClasses(season, school = null) {
 // Season record from the server plus today's results (when the server copy doesn't have today yet).
 export function withToday(season, date, players) {
   if (!season || !inSeason(season, date) || season.days.includes(date) || !players?.length) return season;
-  return addDay(structuredClone(season), date, players);
+  return addDay(structuredClone(season), date, players, season.sizes);
 }
 
 export const badgeChip = (id, isNew = false) => {
@@ -106,9 +137,9 @@ export const badgeChip = (id, isNew = false) => {
 export async function loadSeason(api) {
   try {
     const meta = { ...DEFAULT_SEASON, ...(await api.getSeasonMeta() || {}) };
-    const saved = await api.getSeason(meta.id);
-    if (!saved) return emptySeason(meta);
+    const [saved, sizes] = await Promise.all([api.getSeason(meta.id), api.getSizes()]);
+    if (!saved) return { ...emptySeason(meta), sizes };
     const { updatedAt, ...rest } = saved;
-    return { ...emptySeason(meta), ...rest, ...meta };
+    return { ...emptySeason(meta), ...rest, ...meta, sizes };
   } catch (e) { console.error(e); return null; }
 }

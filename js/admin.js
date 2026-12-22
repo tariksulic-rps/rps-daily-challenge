@@ -1,11 +1,11 @@
 import { ROSTER_FILE_FIRST_NUMBER, QUESTIONS_PER_DAY, DEFAULT_TIMES, teamsOf, STAFF } from "./config.js";
-import { now, dateStr, at, esc, norm, buildMatcher, matchAnswer, niceDate, scorePlay, fmtM, mergeCounts, teamAverages, rankPlayers } from "./common.js";
+import { now, dateStr, at, esc, norm, buildMatcher, matchAnswer, niceDate, scorePlay, fmtM, mergeCounts, teamAverages, rankPlayers, withGoal } from "./common.js";
 import { api, MOCK, boardKey } from "./backend.js";
 import { DEFAULT_SEASON, emptySeason, addDay, rankSeasonPlayers, rankSeasonClasses, currentStreak, BADGES } from "./season.js";
 
 const $app = document.getElementById("app");
 const today = dateStr();
-let me, settings, schools = [];
+let me, settings, schools = [], joinCode = "", sizes = {};
 
 const head = right => `<header><h1>RP Summit · admin${MOCK ? " <span class='pill'>test mode</span>" : ""}</h1><div class="row">${right || ""}</div></header>`;
 const randSalt = () => [...crypto.getRandomValues(new Uint8Array(8))].map(b => b.toString(16).padStart(2, "0")).join("");
@@ -43,8 +43,10 @@ function claimView() {
 // ---------------------------------------------------------------- dashboard
 async function dashboard() {
   [settings, schools] = await Promise.all([api.getSettings(), api.getSchools()]);
-  $app.innerHTML = head(`<a class="sbtn light" href="./${MOCK ? "?mock=1" : ""}" target="_blank">Phone page</a>
-      <a class="sbtn light" href="tv.html${MOCK ? "?mock=1" : ""}" target="_blank">TV page</a>
+  try { joinCode = await api.ensureJoinCode(); } catch (e) { console.error(e); }
+  await countClasses().catch(console.error);
+  $app.innerHTML = head(`<a class="sbtn light" href="./?c=${encodeURIComponent(joinCode)}${MOCK ? "&mock=1" : ""}" target="_blank">Phone page</a>
+      <a class="sbtn light" href="tv.html?code=${encodeURIComponent(joinCode)}${MOCK ? "&mock=1" : ""}" target="_blank">TV page</a>
       <button class="sbtn light" id="out">Sign out</button>`) + `
     <section class="card" id="today"></section>
     <section class="card" id="season"></section>
@@ -52,12 +54,55 @@ async function dashboard() {
     <section class="card" id="test"></section>
     <section class="card" id="days"></section>
     <section class="card" id="rosters"></section>
+    <section class="card" id="names"></section>
     <section class="card" id="schools"></section>
     <section class="card" id="settings"></section>
     <section class="card" id="reminders"></section>
     <section class="card" id="admins"></section>`;
   document.getElementById("out").onclick = async () => { await api.signOut(); location.reload(); };
-  dayCard(today); seasonCard(true); suggestCard(); testCard(); daysCard(); rostersCard(); schoolsCard(); settingsCard(); remindersCard(); adminsCard();
+  dayCard(today); seasonCard(true); suggestCard(); testCard(); daysCard(); rostersCard(); namesCard(); schoolsCard(); settingsCard(); remindersCard(); adminsCard();
+}
+
+// How many students each class has (for the class goal), kept in one public record without names
+async function countClasses() {
+  const old = await api.getSizes(), map = {};
+  await Promise.all(schools.flatMap(s => s.classes.map(async c => { const n = (await api.getRoster(s.id, c)).length; if (n) map[`${s.id}|${c}`] = n; })));
+  sizes = map;
+  const flat = m => JSON.stringify(Object.entries(m).sort());
+  if (flat(old) !== flat(map)) await api.saveSizes(map);
+}
+
+// ---------------------------------------------------------------- names and school code
+function namesCard() {
+  const el = document.getElementById("names"), base = location.href.replace(/admin\.html.*$/, "");
+  el.innerHTML = `<h2>Names and school code</h2>
+    <p>School code: <strong style="font-size:1.4em;letter-spacing:.08em">${esc(joinCode)}</strong><br>
+      Phones and TVs need it once before they can see any student names. The TV's QR code includes it, so most students never type it. Tell it only to people from school.</p>
+    <div class="row"><button class="sbtn light" id="ncode">New school code</button><span class="log" id="nlog"></span></div>
+    <details id="nlist"><summary>Whose phone is it? Find a student's code or release a name</summary><p class="muted">Loading…</p></details>`;
+  document.getElementById("ncode").onclick = e => {
+    e.target.textContent = "Click again: TVs then need the new code"; e.target.classList.add("coral");
+    e.target.onclick = async () => { e.target.disabled = true; joinCode = await api.changeJoinCode(); namesCard(); schoolsCard(); document.getElementById("nlog").textContent = "New code saved. Phones that are already in stay in. Update the TV links (Schools section)."; };
+  };
+  const box = document.getElementById("nlist");
+  box.ontoggle = async () => {
+    if (!box.open || box.dataset.ready) return; box.dataset.ready = 1;
+    const list = (await api.listNames()).sort((a, b) => a.school.localeCompare(b.school) || a.cls.localeCompare(b.cls) || a.name.localeCompare(b.name));
+    const sname = id => { const x = schools.find(s => s.id === id); return x ? (x.short || x.name) : id; };
+    box.innerHTML = `<summary>Whose phone is it? Find a student's code or release a name (${list.length})</summary>
+      <p class="muted">Forgot the code or got a new phone? Give the student their code. Somebody took the wrong name? Release it, and the right student can choose it again. Season points stay with the name.</p>
+      <label>Search <input type="text" id="nq" placeholder="Name or class"></label><div class="scroll"><table><tbody id="nrows"></tbody></table></div>`;
+    const draw = () => {
+      const q = norm(document.getElementById("nq").value);
+      const hit = list.filter(c => !c.gone && norm(c.name + c.cls).includes(q)).slice(0, 60);
+      document.getElementById("nrows").innerHTML = hit.map(c => `<tr><td>${esc(c.name)}</td><td>${esc(sname(c.school))} ${esc(c.cls)}</td><td>Code <b>${esc(c.pin)}</b></td><td><button class="sbtn light" data-id="${esc(c.id)}">Release name</button></td></tr>`).join("") || `<tr><td>Nobody found.</td></tr>`;
+      box.querySelectorAll("[data-id]").forEach(b => b.onclick = () => {
+        b.textContent = "Click again to release"; b.classList.add("coral");
+        b.onclick = async () => { b.disabled = true; const c = list.find(x => x.id === b.dataset.id); await api.releaseName(c); c.gone = true; draw(); };
+      });
+    };
+    document.getElementById("nq").oninput = draw; draw();
+  };
 }
 
 // ---------------------------------------------------------------- one day (today or history)
@@ -85,7 +130,7 @@ async function dayCard(date = viewDate) {
   scored.sort((a, b) => (b.sc?.total || 0) - (a.sc?.total || 0) || a.cls.localeCompare(b.cls));
   const flat = scored.filter(p => p.sc).map(p => ({ ...p, school: p.school || "rpi", metres: p.sc.metres }));
   const multi = new Set(flat.map(p => p.school)).size > 1;
-  const ranking = schools.map(sc => ({ sc, list: teamAverages(flat.filter(p => p.school === sc.id), p => p.cls) })).filter(x => x.list.length);
+  const ranking = schools.map(sc => ({ sc, list: withGoal(teamAverages(flat.filter(p => p.school === sc.id), p => p.cls), sc.id, sizes) })).filter(x => x.list.length);
   const schoolRank = teamAverages(flat, p => p.school);
 
   el.innerHTML = `<h2>Results and answers</h2>
@@ -95,7 +140,8 @@ async function dayCard(date = viewDate) {
     <p><strong>${esc(day.subject)}</strong>${day.test ? " <span class='pill'>test round</span>" : ""} · ${plays.length} climbers ·
       ${revealed ? "results are out" : "answers close at " + new Date(day.revealAt).toTimeString().slice(0, 5)}</p>
     ${multi ? `<p>Schools: ${schoolRank.map((x, i) => `<span class="pill">${i + 1}. ${esc(sname(x.key))} ${fmtM(x.avg)} (${x.n})</span>`).join(" ")}</p>` : ""}
-    ${ranking.map(r => `<p>${esc(r.sc.short || r.sc.name)} classes: ${r.list.map((x, i) => `<span class="pill">${i + 1}. ${esc(x.key)} ${fmtM(x.avg)} (${x.n})</span>`).join(" ")}</p>`).join("")}
+    ${ranking.map(r => `<p>${esc(r.sc.short || r.sc.name)} classes: ${r.list.map((x, i) => `<span class="pill">${i + 1}. ${esc(x.key)} ${fmtM(x.avg)} (${x.n})${x.goal ? " ★" : ""}</span>`).join(" ")}</p>`).join("")}
+    ${ranking.some(r => r.list.some(x => x.goal)) ? `<p class="muted">★ class goal reached (70% of the class climbed): +100 m included.</p>` : ""}
     ${(() => { const m = boardGaps(plays, boards, day); return m.length ? `<div class="notice" id="gaps"><strong>${m.length} ${m.length === 1 ? "climber is" : "climbers are"} missing or out of date in the results</strong>
       (${m.slice(0, 6).map(p => esc(p.name)).join(", ")}${m.length > 6 ? "…" : ""}). Their phones show no ranking and the TV leaves them out.
       <div class="row"><button class="sbtn" id="repair">Repair the results</button></div></div>` : ""; })()}
@@ -111,7 +157,7 @@ async function dayCard(date = viewDate) {
     </tbody></table></div></details>`;
   document.getElementById("dsel").onchange = e => dayCard(e.target.value);
   document.getElementById("dref").onclick = () => dayCard(date);
-  document.getElementById("edit").onclick = () => editor(date, day, full);
+  document.getElementById("edit").onclick = () => editor(date, day, full, key?.fact || "");
   el.querySelectorAll("[data-r]").forEach(b => b.onclick = () => {
     const p = scored[b.dataset.r];
     b.textContent = "Click again to confirm"; b.classList.add("coral");
@@ -214,7 +260,7 @@ async function exportDays(dates, btn) {
       XLSX.utils.book_append_sheet(wb, ws, `${date.slice(5)} ${day.subject}`.replace(/[\/?*[\]:]/g, " ").slice(0, 31));
       const flat = rows.map(({ p, sc }) => ({ school: p.school || "rpi", cls: p.cls, metres: sc.metres }));
       const cl = [["School", "Class", "Players", "Average metres"]];
-      schools.forEach(sc => teamAverages(flat.filter(x => x.school === sc.id), x => x.cls).forEach(x => cl.push([sc.short || sc.name, x.key, x.n, x.avg])));
+      schools.forEach(sc => withGoal(teamAverages(flat.filter(x => x.school === sc.id), x => x.cls), sc.id, sizes).forEach(x => cl.push([sc.short || sc.name, x.key, x.n, x.avg])));
       XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(cl), `${date.slice(5)} classes`.slice(0, 31));
     }
     if (dates.length > 1) {
@@ -320,7 +366,7 @@ async function rejected(date, day, full, plays, key) {
   });
 }
 
-function editor(date, day, full) {
+function editor(date, day, full, fact = "") {
   const el = document.getElementById("today");
   el.innerHTML = `<h2>Edit ${esc(niceDate(date))} · ${esc(day.subject)}</h2>
     <p class="muted">One accepted answer per line. Put other spellings on the same line after <code>|</code>, for example <code>JavaScript|JS</code>. The first spelling is the one shown on the TV.
@@ -332,6 +378,7 @@ function editor(date, day, full) {
       <label>Question text<input type="text" data-qt="${qi}" value="${esc(q.q)}"></label>
       <label>Question by <span class="muted" style="font-weight:400">(optional: a student's name and class, shown on the TV and phones, for example "Amina H., 3B")</span><input type="text" data-qb="${qi}" value="${esc(q.by || "")}" maxlength="60"></label>
       <label>Accepted answers (${full[qi].length})<textarea data-qa="${qi}" rows="12" style="width:100%;font:15px/1.4 monospace">${esc(full[qi].join("\n"))}</textarea></label></details>`).join("")}
+    <label>Did you know? <span class="muted" style="font-weight:400">(one short fact, shown on phones and the TV after the results)</span><textarea id="efact" rows="3" maxlength="400" style="width:100%;font:inherit">${esc(fact)}</textarea></label>
     <div class="row"><button class="sbtn coral" id="esave">Save</button><button class="sbtn light" id="ecancel">Cancel</button></div><p class="log" id="elog"></p>`;
   document.getElementById("ecancel").onclick = () => dayCard(date);
   document.getElementById("eopen").onclick = () => el.querySelectorAll(".qbox").forEach(d => d.open = true);
@@ -341,6 +388,8 @@ function editor(date, day, full) {
     const texts = day.questions.map((q, qi) => el.querySelector(`[data-qt="${qi}"]`).value.trim() || q.q);
     const nl = day.questions.map((q, qi) => el.querySelector(`[data-qa="${qi}"]`).value.split("\n").map(x => x.trim()).filter(Boolean));
     const bys = day.questions.map((q, qi) => el.querySelector(`[data-qb="${qi}"]`).value.trim());
+    const f = document.getElementById("efact").value.trim();
+    if (f !== fact) await api.saveFact(date, f);
     await applyLists(date, day, texts, nl, bys);
     dayCard(date);
   };
@@ -429,7 +478,7 @@ async function buildSeason() {
       .sort((a, b) => a.date.localeCompare(b.date));
     const boards = await Promise.all(days.map(d => api.getBoards(d.date)));
     const season = emptySeason(seasonMeta);
-    days.forEach((d, i) => addDay(season, d.date, rankPlayers(boards[i], mergeCounts(boards[i]))));
+    days.forEach((d, i) => addDay(season, d.date, rankPlayers(boards[i], mergeCounts(boards[i])), sizes));
     await api.saveSeason(season);
     return season;
   })();
@@ -460,11 +509,14 @@ async function seasonCard(auto = false) {
       <label>From<input type="date" id="sf" value="${esc(seasonMeta.from)}"></label>
       <label>To<input type="date" id="st" value="${esc(seasonMeta.to)}"></label>
       <button class="sbtn" id="ssv">Save season dates</button><button class="sbtn light" id="sup">Update now</button></div>
+    ${Object.keys(season?.ch || {}).length ? `<div class="row"><label>Week <select id="cwk">${Object.entries(season.ch).sort((a, b) => b[0].localeCompare(a[0])).map(([mon, c]) => `<option value="${mon}">${esc(niceDate(mon))} (${c.days} climb${c.days > 1 ? "s" : ""})</option>`).join("")}</select></label><button class="sbtn" id="cprint">Print certificates</button></div>` : ""}
     <p class="log" id="slg">${season?.days?.length ? `${season.days.length} days counted (${esc(niceDate(season.days[0]))} – ${esc(niceDate(season.days[season.days.length - 1]))})${upd ? ` · updated ${upd.toLocaleString("en-GB", { dateStyle: "short", timeStyle: "short" })}` : ""}` : `No days counted yet. The season starts on ${esc(niceDate(seasonMeta.from))}.`}</p>
     ${players.length ? `<div class="row" style="align-items:flex-start">
       <div style="flex:1 1 320px"><h3>Top climbers</h3><table><tbody>${players.slice(0, 15).map(p => `<tr><td>${p.rank}</td><td>${esc(p.n)}</td><td style="white-space:nowrap">${multi ? esc(sname(p.s)) + " " : ""}${esc(p.k)}</td><td style="white-space:nowrap">${fmtM(p.m)}</td><td>${p.d} climbs · ${p.e} Eagles${currentStreak(season, p) > 1 ? ` · 🔥${currentStreak(season, p)}` : ""}</td></tr>`).join("")}</tbody></table></div>
       <div style="flex:1 1 260px"><h3>Classes</h3><table><tbody>${rankSeasonClasses(season).slice(0, 20).map(c => `<tr><td>${c.rank}</td><td>${multi ? esc(sname(c.s)) + " " : ""}${esc(c.k)}</td><td>${fmtM(c.m)}</td><td>${c.w} day wins</td></tr>`).join("")}</tbody></table></div></div>
       <p>Badges: ${BADGES.map(b => `<span class="pill">${b.icon} ${esc(b.name)}: ${badgeCount[b.id]}</span>`).join(" ")}</p>` : ""}`;
+  const cp = document.getElementById("cprint");
+  if (cp) cp.onclick = () => certificates(season, document.getElementById("cwk").value);
   document.getElementById("ssv").onclick = async () => {
     const m = { name: document.getElementById("sn").value.trim() || DEFAULT_SEASON.name, from: document.getElementById("sf").value, to: document.getElementById("st").value };
     if (!m.from || !m.to || m.from > m.to) return (document.getElementById("slg").textContent = "Check the dates: From must be before To.");
@@ -478,6 +530,34 @@ async function seasonCard(auto = false) {
     e.target.disabled = true; document.getElementById("slg").textContent = "Adding up the season…";
     await buildSeason(); seasonCard();
   };
+}
+
+// Certificates for the champions of a week: one A4 page for the class and one for the climber, for each school
+function certificates(season, mon) {
+  const ch = season.ch[mon], pages = [];
+  for (const s of schools) {
+    const c = ch.c[s.id], p = ch.p[s.id];
+    if (c) pages.push({ t: "Class of the week", who: `Class ${c.k}`, s: s.name, m: c.m });
+    if (p) pages.push({ t: "Climber of the week", who: p.n, s: `${p.k} · ${s.name}`, m: p.m });
+  }
+  const w = window.open("", "_blank");
+  if (!w) return alert("Allow pop-ups for this page, then try again.");
+  const base = location.href.replace(/admin\.html.*$/, ""), nice = d => niceDate(d).split(" ").slice(1).join(" ");
+  w.document.write(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>RP Summit certificates ${mon}</title><base href="${esc(base)}">
+    <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@500;700;800&display=swap" rel="stylesheet"><style>
+    @page { size: A4 landscape; margin: 0 } * { box-sizing: border-box } body { margin: 0; font: 500 16px/1.5 Montserrat, Arial, sans-serif; color: #0e5058; background: #ddd; -webkit-print-color-adjust: exact; print-color-adjust: exact }
+    section { position: relative; width: 297mm; height: 209.5mm; background: #fff; overflow: hidden; break-after: page; padding: 16mm 20mm; margin: 0 auto 6mm } @media print { section { margin: 0 } .bar { display: none } }
+    .bar { text-align: center; padding: 12px } .bar button { font: 700 16px Montserrat, Arial; padding: 12px 24px; background: #0e5058; color: #fff; border: 0; border-radius: 6px }
+    .top { display: flex; justify-content: space-between; align-items: center } .top img { height: 17mm } .top b { display: flex; align-items: center; gap: 3mm; font-size: 7mm; font-weight: 800 } .top b img { height: 13mm }
+    h1 { font-size: 11mm; font-weight: 700; margin: 17mm 0 0; color: #287079 } .who { font-size: 21mm; font-weight: 800; line-height: 1.08; letter-spacing: -.02em; margin: 3mm 0 0; max-width: 235mm; overflow-wrap: anywhere } .who.long { font-size: 15mm }
+    .s { font-size: 5.6mm; margin: 4mm 0 0 } .m { font-size: 6.4mm; font-weight: 700; margin: 5mm 0 0 }
+    .sign { position: absolute; left: 20mm; bottom: 32mm; width: 70mm; border-top: .4mm solid #0e5058; padding-top: 2mm; font-size: 4mm; z-index: 1 }
+    svg { position: absolute; left: 0; bottom: 0; width: 100%; height: 72mm }</style></head><body><div class="bar"><button onclick="print()">Print</button></div>
+    ${pages.map(x => `<section><svg viewBox="0 0 1123 272" preserveAspectRatio="none" aria-hidden="true"><path fill="#daf0ee" d="M430 272 L720 120 L800 160 L960 50 L1123 150 V272Z"/><path fill="#0e5058" d="M0 272 V170 L260 190 L560 205 L760 130 L900 36 L985 96 L1123 200 V272Z"/><path fill="#fff" stroke="#0e5058" d="M842 75 L900 36 L950 71 L925 88 L902 70 L880 92Z"/><path stroke="#0e5058" stroke-width="4" d="M900 40 V0"/><path fill="#eb5e42" d="M902 0 L946 11 L902 22Z"/></svg>
+      <div class="top"><img src="icons/school-logo.png" alt="Richmond Park Schools Sarajevo"><b><img src="icons/icon-192.png" alt="">RP Summit</b></div>
+      <h1>${esc(x.t)}</h1><p class="who ${x.who.length > 18 ? "long" : ""}">${esc(x.who)}</p><p class="s">${esc(x.s)}</p>
+      <p class="m">${fmtM(x.m)} climbed, ${esc(nice(mon))} – ${esc(nice(ch.last))}</p><div class="sign">Signature</div></section>`).join("")}</body></html>`);
+  w.document.close();
 }
 
 // ---------------------------------------------------------------- question ratings (one tap on the phones after lunch)
@@ -570,7 +650,7 @@ function upcoming(days) {
   while (list.length < 10) { if (d.getDay() % 6) list.push(dateStr(d)); d.setDate(d.getDate() + 1); }
   const missing = list.filter(x => !have.has(x));
   return `<div class="${missing.some(x => list.indexOf(x) < 3) ? "notice" : ""}" style="margin:10px 0">
-    <strong>Next school days:</strong> ${list.map(x => have.has(x) ? `<span class="pill">✓ ${esc(niceDate(x).replace(/ \d{4}$/, ""))} · ${esc(have.get(x).subject)}</span>`
+    <strong>Next school days:</strong> ${list.map(x => have.has(x) ? `<span class="pill">✓ ${esc(niceDate(x).replace(/ \d{4}$/, ""))} · ${esc(have.get(x).subject)}${have.get(x).fact ? "" : " (no fact)"}</span>`
       : `<span class="pill" style="background:#fde3de;color:#9a2f1f">✗ ${esc(niceDate(x).replace(/ \d{4}$/, ""))} · no questions</span>`).join(" ")}
     ${missing.length ? `<br><span class="muted">Days marked ✗ have no questions yet – ignore holidays.</span>` : ""}</div>`;
 }
@@ -578,7 +658,7 @@ async function daysCard(msg = "") {
   const el = document.getElementById("days");
   const days = (await api.listDays()).sort((a, b) => a.date.localeCompare(b.date));
   el.innerHTML = `<h2>Questions</h2>
-    <p>Upload a questions file (.json). Each day has a subject and ${QUESTIONS_PER_DAY} questions; each answer line can list other spellings after a <code>|</code>.</p>
+    <p>Upload a questions file (.json). Each day has a subject and ${QUESTIONS_PER_DAY} questions; each answer line can list other spellings after a <code>|</code>. Add a <code>"fact"</code> to each day for "Did you know?".</p>
     <div class="row"><input type="file" id="qf" accept=".json,application/json"></div>
     ${upcoming(days)}
     <div id="qprev">${msg ? `<p class="log" id="qdone">${esc(msg)}</p>` : ""}</div>
@@ -610,8 +690,8 @@ async function daysCard(msg = "") {
         const salt = randSalt();
         const questions = [];
         for (const q of d.questions) questions.push({ q: q.q, ...(q.by ? { by: String(q.by).slice(0, 60) } : {}), ...(await buildMatcher(q.answers, salt)) });
-        const key = { answers: Object.fromEntries(d.questions.map((q, i) => [i, q.answers.map(a => a.split("|")[0].trim())])), full: Object.fromEntries(d.questions.map((q, i) => [i, q.answers])) };
-        const day = { subject: d.subject, salt, questions, openAt: at(date, settings.openTime), revealAt: at(date, settings.revealTime) };
+        const key = { answers: Object.fromEntries(d.questions.map((q, i) => [i, q.answers.map(a => a.split("|")[0].trim())])), full: Object.fromEntries(d.questions.map((q, i) => [i, q.answers])), ...(d.fact ? { fact: String(d.fact).slice(0, 400) } : {}) };
+        const day = { subject: d.subject, fact: !!d.fact, salt, questions, openAt: at(date, settings.openTime), revealAt: at(date, settings.revealTime) };
         await api.importDay(date, day, key);
         const already = await api.listPlays(date).catch(() => []);
         if (already.length) await applyLists(date, day, d.questions.map(q => q.q), d.questions.map(q => q.answers), d.questions.map(q => q.by ? String(q.by).slice(0, 60) : ""));
@@ -669,6 +749,7 @@ async function rostersCard() {
     document.getElementById("rsave").onclick = async ev => {
       ev.target.disabled = true;
       for (const x of found) if (x.cls && x.names.length) { await api.saveRoster(sch.id, x.cls, x.names); document.getElementById("rlog").textContent += `${x.cls}: ${x.names.length} saved\n`; }
+      await countClasses();
       rostersCard();
     };
   };
@@ -689,6 +770,7 @@ async function rosterEditor(sch, cls) {
   document.getElementById("rok").onclick = async e => {
     e.target.disabled = true;
     await api.saveRoster(sch.id, cls, clean());
+    await countClasses();
     await rostersCard();
     rosterEditor(sch, cls);
   };
@@ -705,7 +787,7 @@ function schoolsCard() {
     ${schools.map((s, i) => `<tr><td><input type="text" data-f="name" data-i="${i}" value="${esc(s.name)}" size="34"><br><span class="log">id: ${esc(s.id)}</span></td>
       <td><input type="text" data-f="short" data-i="${i}" value="${esc(s.short || "")}" size="16"></td>
       <td><input type="text" data-f="classes" data-i="${i}" value="${esc(s.classes.join(", "))}" size="30"></td>
-      <td class="log">TV app URL:<br><code>${esc(base)}tv.html?school=${esc(s.id)}</code><br>Phone link:<br><code>${esc(base)}?s=${esc(s.id)}</code></td>
+      <td class="log">TV app URL:<br><code>${esc(base)}tv.html?school=${esc(s.id)}&amp;code=${esc(joinCode)}</code><br>Phone link:<br><code>${esc(base)}?s=${esc(s.id)}&amp;c=${esc(joinCode)}</code></td>
       <td>${schools.length > 1 ? `<button class="sbtn light" data-rm="${i}">Remove</button>` : ""}</td></tr>`).join("")}
     </tbody></table></div>
     <div class="row"><button class="sbtn" id="ssch">Save schools</button><button class="sbtn light" id="addsch">Add a school</button></div>
