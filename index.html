@@ -4,12 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>RP Summit – daily climb</title>
-<meta name="theme-color" content="#0f4c5c">
+<meta name="theme-color" content="#0e5058">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600;700&family=Barlow+Condensed:wght@700&display=swap" rel="stylesheet">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="css/style.css">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="RP Summit">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="stylesheet" href="css/style.css?v=202612220127">
 </head>
 <body>
 <div class="phone">
@@ -17,8 +23,10 @@
     <div class="brand"><span class="name">RP Summit</span><span class="school">Richmond Park<br>daily climb</span></div>
   </div>
   <main class="screen" id="screen"><p class="muted">Loading today's climb…</p></main>
+  <aside class="install" id="install"></aside>
 </div>
-<script type="importmap">{"imports":{"./js/admin.js":"./js/admin.js?v=202612181041","./js/backend.js":"./js/backend.js?v=202612181041","./js/common.js":"./js/common.js?v=202612181041","./js/config.js":"./js/config.js?v=202612181041","./js/fun.js":"./js/fun.js?v=202612181041","./js/play.js":"./js/play.js?v=202612181041","./js/tv.js":"./js/tv.js?v=202612181041"}}</script>
-<script type="module" src="js/play.js?v=202612181041"></script>
+<script type="importmap">{"imports":{"./js/admin.js":"./js/admin.js?v=202612220127","./js/app.js":"./js/app.js?v=202612220127","./js/backend.js":"./js/backend.js?v=202612220127","./js/common.js":"./js/common.js?v=202612220127","./js/config.js":"./js/config.js?v=202612220127","./js/fun.js":"./js/fun.js?v=202612220127","./js/play.js":"./js/play.js?v=202612220127","./js/tv.js":"./js/tv.js?v=202612220127"}}</script>
+<script type="module" src="js/play.js?v=202612220127"></script>
+<script type="module" src="js/app.js?v=202612220127"></script>
 </body>
 </html>

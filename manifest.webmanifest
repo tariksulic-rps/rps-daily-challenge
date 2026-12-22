@@ -1,0 +1,18 @@
+{
+  "id": "./",
+  "name": "RP Summit – daily climb",
+  "short_name": "RP Summit",
+  "description": "Richmond Park's daily challenge: 5 questions, and the rarest answers climb highest.",
+  "lang": "en",
+  "start_url": "./?app=1",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0e5058",
+  "theme_color": "#0e5058",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
