@@ -161,7 +161,14 @@ async function dayCard(date = viewDate) {
   el.querySelectorAll("[data-r]").forEach(b => b.onclick = () => {
     const p = scored[b.dataset.r];
     b.textContent = "Click again to confirm"; b.classList.add("coral");
-    b.onclick = async () => { b.disabled = true; await api.resetPlay(p); dayCard(date); };
+    b.onclick = async () => {
+      b.disabled = true;
+      let msg = `${p.name} (${p.cls}) can climb again today. Ask them to close the game and open it again.`;
+      if (now() >= day.revealAt) msg = `${p.name}'s climb was deleted, but answers are closed for this day, so they can't climb again.`;
+      try { await api.resetPlay(p); } catch (e) { console.error(e); msg = `That didn't work (${e.code || e.message}). Try again.`; }
+      await dayCard(date);
+      document.querySelector("#today h2").insertAdjacentHTML("afterend", `<p class="notice" id="resetmsg">${esc(msg)}</p>`);
+    };
   });
   const rep = document.getElementById("repair");
   if (rep) rep.onclick = async () => {

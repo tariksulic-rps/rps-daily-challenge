@@ -43,6 +43,7 @@ async function boot() {
       <button class="btn" onclick="location.reload()">Try again</button>`);
   }
   await whoAmI();
+  await forgetIfReset();
   route();
   window.rpsReady = true; document.dispatchEvent(new Event("rps-ready"));   // app.js may now show the reminders switch
 }
@@ -86,6 +87,18 @@ function needMember(next, back = route) {
   };
   f.focus();
 }
+
+// "Let play again" on the admin page deletes a climb at school. This phone keeps its own copy, so check and forget it too.
+async function forgetIfReset() {
+  const local = loadLocal();
+  if (!local?.id || !day || day.locked || now() >= day.revealAt) return false;
+  try { if (!(await api.wasReset(local.id))) return false; } catch { return false; }   // no internet: keep it
+  try { localStorage.removeItem(LS); localStorage.removeItem(`rps-revealed-${date}`); } catch {}
+  return true;
+}
+document.addEventListener("visibilitychange", async () => {
+  if (!document.hidden && loadLocal()?.done && await forgetIfReset()) location.reload();
+});
 
 function route() {
   const t = now();
