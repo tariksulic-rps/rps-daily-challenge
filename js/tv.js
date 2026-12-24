@@ -2,6 +2,7 @@ import { STAFF, PLAY_URL, teamsOf } from "./config.js";
 import { now, dateStr, hhmm, at, esc, fmtM, mountainsSVG, niceDate, mergeCounts, rankPlayers, teamAverages } from "./common.js";
 import { api } from "./backend.js";
 import { confetti, sleep, calm } from "./fun.js";
+import { breakActive, daysUntil, TEASER, rangeLine } from "./break.js";
 
 const $tv = document.getElementById("tv");
 const date = dateStr();
@@ -34,7 +35,11 @@ async function boot() {
     center("RP Summit", "Can't reach the game right now.");
     return setTimeout(() => location.reload(), 120000);
   }
-  if (!day) return center("RP Summit", "No climb today. See you on the next school day!");
+  if (!day) {
+    let brk = null; try { brk = await api.getBreak(); } catch {}
+    if (breakActive(brk, date)) return breakView(brk);
+    return center("RP Summit", "No climb today. See you on the next school day!");
+  }
   if (day.locked) { center("RP Summit", `Today's climb opens at ${settings.openTime}.`); return setTimeout(() => location.reload(), 60000); }
   try { await Promise.all(TEAMS.filter(t => t !== STAFF).map(async t => rosterSize[t] = (await api.getRoster(school.id, t)).length)); } catch {}
   schedule();
@@ -182,6 +187,39 @@ async function revealView() {
   // Scoreboards are a handful of records, so refreshing is cheap: every 3 minutes until the end of the day.
   clearTimeout(refresh);
   if (boards?.shards?.some(x => x.b)) refresh = setTimeout(revealView, 3 * 60000);
+}
+
+// ---------------------------------------------------------------- winter break
+// The semester's final standings and the February teaser, shown as a normal slide ("play") on days without a climb.
+function breakView(b) {
+  const multi = schools.length > 1;
+  const short = id => { const x = schools.find(s => s.id === id); return x ? (x.short || x.name) : id; };
+  const cls = b.classes.filter(c => c.s === school.id).slice(0, 13);
+  const maxC = Math.max(1, ...cls.map(c => c.m));
+  const back = niceDate(b.until).replace(/^\w+ /, "");
+  const left = daysUntil(b, date);
+  const ranking = `<div class="col"><h2>${multi ? esc(short(school.id)) + " · classes" : "Class ranking"}</h2>${cls.map((c, i) => `
+    <div class="rank brow"><span class="pos">${i + 1}</span><span>${esc(c.k)}</span><span class="track"><span class="fill" style="display:block;width:${Math.round(c.m / maxC * 100)}%"></span></span><span class="m">${fmtM(c.m)}</span></div>`).join("")}
+    <div class="lbl">Each day's class average height, added up${cls.some(c => c.w) ? " · " + cls.filter(c => c.w).map(c => `${esc(c.k)} won ${c.w} day${c.w > 1 ? "s" : ""}`).slice(0, 3).join(", ") : ""}</div></div>`;
+  const topList = `<div class="col fade"><h2>Top climbers${multi ? " · all schools" : ""}</h2>${b.players.slice(0, 10).map(p => `
+    <div class="top ${p.s === school.id ? "" : "other"}"><span class="pos">${p.r}</span><span class="who">${esc(p.n)}</span><span class="cl">${multi ? esc(short(p.s)) + " " : ""}${esc(p.k)} · ${p.d}×</span><span class="m">${fmtM(p.m)}</span></div>`).join("")}
+    <div class="lbl">Metres of every climb added up · ${b.players.length} climbers</div></div>`;
+  const maxS = Math.max(1, ...b.schools.map(x => x.avg));
+  const schoolsPanel = `<div class="col fade"><h2>School vs school</h2>${b.schools.map((x, i) => `
+    <div class="rank brow school-row ${x.s === school.id ? "here" : ""}"><span class="pos">${i + 1}</span><span class="sn">${esc(short(x.s))}</span><span class="track"><span class="fill" style="display:block;width:${Math.round(x.avg / maxS * 100)}%"></span></span><span class="m">${fmtM(x.avg)}</span></div>
+    <div class="lbl" style="margin:-.4vmin 0 .8vmin 2.4em">${x.n} climbs${x.w ? ` · won ${x.w} day${x.w > 1 ? "s" : ""}` : ""}</div>`).join("")}
+    <div class="lbl">Average height of all climbs</div></div>`;
+  const teaser = `<div class="col fade"><h2>Coming ${esc(back)}: a big update</h2>${TEASER.slice(0, 6).map(([i, t, d]) => `
+    <div class="qh"><div class="line"><b>${i} ${esc(t)}</b></div><span class="qq">${esc(d)}</span></div>`).join("")}</div>`;
+  $tv.className = "reveal";
+  $tv.innerHTML = `<header><h1>${esc(b.title || "Semester")} final standings · <span>back ${esc(back)}</span></h1><span class="lbl">${b.days.length} game days · ${b.climbs.toLocaleString("en-US")} climbs · ${esc(rangeLine(b))}${left ? ` · ${left} days to go` : ""}</span></header>
+    <div class="cols">${ranking}<div id="swap" style="display:contents"></div></div>`;
+  status("play");
+  const panels = multi && b.schools.length > 1 ? [topList, teaser, schoolsPanel, teaser] : [topList, teaser];
+  let i = 0;
+  const swap = () => { const el = document.getElementById("swap"); if (el) el.innerHTML = panels[i++ % panels.length]; };
+  swap(); clearInterval(rotate); rotate = setInterval(swap, 12000);
+  setTimeout(() => location.reload(), 60 * 60000);   // pick up changes once an hour
 }
 
 // a fresh start every night

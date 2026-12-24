@@ -107,6 +107,9 @@ function firebaseBackend() {
       };
     },
     async getKey(date) { return await get("keys", date) || null; },
+    // winter break standings (one record, readable by everyone, written by the admin page)
+    async getBreak() { return await get("settings", "break") || null; },
+    async saveBreak(b) { await F.setDoc(d("settings", "break"), b); },
     async listPlays(date) {
       const q = F.query(F.collection(db, "plays"), F.where("date", "==", date));
       return (await F.getDocs(q)).docs.map(x => ({ id: x.id, ...x.data() }));
@@ -248,6 +251,8 @@ function mockBackend() {
       return { shards: schoolsOf(db).map(s => ({ school: s.id, ...(c[shardId(date, s.id)] || {}) })), legacy: c[date] ? { n: c[date].n, c: c[date].c } : null };
     },
     async getKey(date) { return admin || revealed(date) ? col(load(), "keys")[date] || null : undefined; },
+    async getBreak() { return load().settings?.break || null; },
+    async saveBreak(x) { const db = load(); col(db, "settings").break = x; save(db); },
     async listPlays(date) {
       if (!admin && !revealed(date)) throw new BackendError("denied");
       return Object.entries(col(load(), "plays")).filter(([, p]) => p.date === date).map(([id, p]) => ({ id, ...p }));

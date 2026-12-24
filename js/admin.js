@@ -1,6 +1,7 @@
 import { ROSTER_FILE_FIRST_NUMBER, QUESTIONS_PER_DAY, DEFAULT_TIMES, teamsOf, STAFF } from "./config.js";
 import { now, dateStr, at, esc, norm, buildMatcher, matchAnswer, niceDate, scorePlay, fmtM, mergeCounts, teamAverages, rankPlayers } from "./common.js";
 import { api, MOCK, boardKey } from "./backend.js";
+import { BREAK_DEFAULT, breakActive, buildBreak, rangeLine } from "./break.js";
 
 const $app = document.getElementById("app");
 const today = dateStr();
@@ -46,6 +47,7 @@ async function dashboard() {
       <a class="sbtn light" href="tv.html${MOCK ? "?mock=1" : ""}" target="_blank">TV page</a>
       <button class="sbtn light" id="out">Sign out</button>`) + `
     <section class="card" id="today"></section>
+    <section class="card" id="break"></section>
     <section class="card" id="test"></section>
     <section class="card" id="days"></section>
     <section class="card" id="rosters"></section>
@@ -53,7 +55,7 @@ async function dashboard() {
     <section class="card" id="settings"></section>
     <section class="card" id="admins"></section>`;
   document.getElementById("out").onclick = async () => { await api.signOut(); location.reload(); };
-  dayCard(today); testCard(); daysCard(); rostersCard(); schoolsCard(); settingsCard(); adminsCard();
+  dayCard(today); breakCard(true); testCard(); daysCard(); rostersCard(); schoolsCard(); settingsCard(); adminsCard();
 }
 
 // ---------------------------------------------------------------- one day (today or history)
@@ -409,6 +411,43 @@ async function rebuild(plays, questions, day) {
     if (answers.length) sh.b[boardKey(p.cls, p.name)] = { n: p.name, k: p.cls, a: answers.map(x => x ? x.ci : -1), t: Math.round(answers.reduce((s, x) => s + (x?.s || 0), 0) * 10) / 10 };
   }
   return { changed, shards, legacy, hasLegacy };
+}
+
+// ---------------------------------------------------------------- winter break leaderboard
+// Adds up every revealed day before the break ends into settings/break. Phones and the TV show it on days without a climb.
+async function makeBreak(meta) {
+  const days = (await api.listDays()).filter(d => !d.test && d.date < meta.until && now() >= d.revealAt).sort((a, b) => a.date.localeCompare(b.date));
+  const out = [];
+  for (const d of days) {
+    const boards = await api.getBoards(d.date), counts = mergeCounts(boards);
+    let players = rankPlayers(boards, counts);
+    if (!players.length && boards.legacy) players = rankPlayers(boards, counts, await api.listPlays(d.date));
+    out.push({ date: d.date, subject: d.subject, players });
+  }
+  const b = buildBreak(meta, out);
+  await api.saveBreak(b);
+  return b;
+}
+async function breakCard(auto = false) {
+  const el = document.getElementById("break"); if (!el) return;
+  let b = await api.getBreak();
+  const meta = { ...BREAK_DEFAULT, ...(b ? { enabled: b.enabled, from: b.from, until: b.until, title: b.title } : {}) };
+  // keep it up to date by itself during the break (answers may still be accepted)
+  if (auto && today >= meta.from && today < meta.until) {
+    el.innerHTML = `<h2>Winter break leaderboard</h2><p class="muted">Adding up the semester…</p>`;
+    try { b = await makeBreak(meta); } catch (e) { console.error(e); }
+  }
+  const sname = id => { const x = schools.find(s => s.id === id); return x ? (x.short || x.name) : id; };
+  const on = breakActive(b || meta, today);
+  el.innerHTML = `<h2>Winter break leaderboard</h2>
+    <p>From ${esc(niceDate(meta.from))} until ${esc(niceDate(meta.until))} (not included), on days without a climb, phones and the TV show the ${esc(meta.title)} final standings and a teaser for the February update. ${on ? "<strong>Showing now.</strong>" : meta.enabled === false ? "<strong>Turned off.</strong>" : ""}</p>
+    ${b?.days?.length ? `<p class="log">${b.days.length} days (${esc(rangeLine(b))}) · ${b.climbs} climbs by ${b.players.length} climbers · updated ${new Date(b.updatedAt).toLocaleString("en-GB", { dateStyle: "short", timeStyle: "short" })}</p>
+    <div class="row" style="align-items:flex-start">
+      <div style="flex:1 1 320px"><h3>Top climbers</h3><table><tbody>${b.players.slice(0, 10).map(p => `<tr><td>${p.r}</td><td>${esc(p.n)}</td><td>${esc(sname(p.s))} ${esc(p.k)}</td><td style="white-space:nowrap">${fmtM(p.m)}</td><td>${p.d} climbs · ${p.e} Eagles</td></tr>`).join("")}</tbody></table></div>
+      <div style="flex:1 1 260px"><h3>Classes</h3><table><tbody>${b.classes.slice(0, 12).map((c, i) => `<tr><td>${i + 1}</td><td>${esc(sname(c.s))} ${esc(c.k)}</td><td>${fmtM(c.m)}</td><td>${c.w} day wins</td></tr>`).join("")}</tbody></table></div></div>` : ""}
+    <div class="row"><button class="sbtn" id="bup">Update now</button><button class="sbtn light" id="bonoff">${meta.enabled === false ? "Turn on" : "Turn off"}</button></div>`;
+  document.getElementById("bup").onclick = async e => { e.target.disabled = true; e.target.textContent = "Adding up…"; await makeBreak(meta); breakCard(); };
+  document.getElementById("bonoff").onclick = async e => { e.target.disabled = true; await makeBreak({ ...meta, enabled: meta.enabled === false }); breakCard(); };
 }
 
 // ---------------------------------------------------------------- test round

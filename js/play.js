@@ -1,6 +1,7 @@
 import { STAFF, SECONDS_PER_QUESTION, QUESTIONS_PER_DAY, TIERS, TOP_METRES } from "./config.js";
 import { now, dateStr, at, hhmm, norm, niceDate, metres, countdown, esc, matchAnswer, matchAnswerInfo, scorePlay, landmark, fmtM, mountainsSVG, tierIcon, mergeCounts, rankPlayers } from "./common.js";
 import { api, boardKey } from "./backend.js";
+import { breakActive, daysUntil, TEASER, rangeLine } from "./break.js";
 import { tween, trailPos, confetti, buzz, calm, markPlayed, streak, myStats, recordResult, shareCard, sharePicture } from "./fun.js";
 
 const $screen = document.getElementById("screen");
@@ -8,7 +9,7 @@ const $hero = document.getElementById("hero");
 const brand = $hero.innerHTML;
 const date = dateStr();
 const LS = `rps-play-${date}${new URLSearchParams(location.search).get("dev") || ""}`; // dev: test players in one browser
-let settings, day, me = null, timers = [];
+let settings, day, me = null, timers = [], brk = null;
 
 const loadLocal = () => { try { return JSON.parse(localStorage.getItem(LS)); } catch { return null; } };
 const saveLocal = s => { try { localStorage.setItem(LS, JSON.stringify(s)); } catch {} };
@@ -30,7 +31,8 @@ function show(html, opts = {}) {
 async function boot() {
   try {
     me = await api.init();
-    [settings, day, schools] = await Promise.all([api.getSettings(), api.getDay(date), api.getSchools()]);
+    [settings, day, schools, brk] = await Promise.all([api.getSettings(), api.getDay(date), api.getSchools(), api.getBreak().catch(() => null)]);
+    if (!breakActive(brk, date)) brk = null;
   } catch (e) {
     console.error(e);
     return show(`<h1>Can't reach the mountain</h1><p class="muted">Check your internet connection and try again.</p>
@@ -55,6 +57,7 @@ document.addEventListener("visibilitychange", async () => {
 function route() {
   const t = now();
   const local = loadLocal();
+  if (!day && brk) return breakView();
   if (!day) return show(`<span class="chip">No climb today</span><h1>The trail is closed</h1>
     <p class="muted">There is a new climb every school day. See you tomorrow!</p>`);
   if (day.locked || t < day.openAt) {
@@ -73,6 +76,7 @@ function route() {
     }
     return waiting(local);
   }
+  if (t >= day.revealAt && brk) return breakView();
   if (t >= day.revealAt) return show(`<span class="chip coral">Results are on the TV</span><h1>Today's climb is closed</h1>
     <p class="muted">Answers were open until ${esc(hhmm(day.revealAt))}. Come back tomorrow for a new subject.</p>`);
   home();
@@ -390,6 +394,7 @@ async function results(s) {
         ${rec.newBest ? `<br><b class="best">New personal best!</b>` : rec.best ? `<br>Your best: ${fmtM(rec.best)}` : ""}</div>
       <button class="btn" id="share">Share my climb</button>
       <div id="sharebox"></div>
+      ${brk ? `<button class="btn ghost" id="semester">See the ${esc(brk.title || "semester")} leaderboard</button>` : ""}
       <button class="link" id="replay">Replay my climb</button>
       <p class="muted">Class ranking and top climbers are on the TV. New subject tomorrow!</p>
     </div>`, { small: true });
@@ -432,6 +437,7 @@ async function results(s) {
   document.getElementById("next").onclick = revealOne;
   lis.forEach((li, i) => li.onclick = () => { if (i === shown + 1) revealOne(); });
   document.getElementById("all").onclick = () => showAll(false);
+  const sem = document.getElementById("semester"); if (sem) sem.onclick = () => breakView(true);
   document.getElementById("replay").onclick = () => { try { localStorage.removeItem(SEEN); } catch {} results(s); };
   document.getElementById("share").onclick = async e => {
     e.target.disabled = true; e.target.textContent = "Making your picture…";
@@ -448,6 +454,60 @@ async function results(s) {
     }
   };
   if (seen) showAll(true);
+}
+
+// ---------------------------------------------------------------- winter break
+// Days without a climb until the new semester: the final standings of the semester and what's coming next.
+function whoAmI() {
+  let best = null;
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!/^rps-play-\d{4}-\d\d-\d\d$/.test(k)) continue;
+      const v = JSON.parse(localStorage.getItem(k));
+      if (v?.name && (!best || k > best.k)) best = { k, name: v.name, cls: v.cls, school: v.school || "rpi" };
+    }
+  } catch {}
+  return best;
+}
+function breakView(back = false) {
+  const b = brk, multi = schools.length > 1;
+  const short = id => { const x = schools.find(s => s.id === id); return x ? (x.short || x.name) : id; };
+  const who = whoAmI();
+  const mine = who && b.players.find(p => p.s === who.school && p.k === who.cls && p.n === who.name);
+  const mySchool = mine?.s || who?.school || (() => { try { return localStorage.getItem(SCHOOL_LS); } catch { return null; } })() || schools[0]?.id;
+  const left = daysUntil(b, date);
+  const row = (pos, main, sub, m, cls = "") => `<li class="${cls}"><span class="pos">${pos}</span><span class="who"><b>${main}</b>${sub ? `<small>${sub}</small>` : ""}</span><span class="m">${m}</span></li>`;
+  const classList = sid => {
+    const list = b.classes.filter(c => c.s === sid);
+    return list.length ? `<ol class="board">${list.map((c, i) => row(i + 1, esc(c.k), `${c.d} day${c.d > 1 ? "s" : ""} · ${c.n} climbs${c.w ? ` · ${c.w} day win${c.w > 1 ? "s" : ""}` : ""}`, fmtM(c.m), mine && c.k === mine.k && c.s === mine.s ? "me" : "")).join("")}</ol>` : `<p class="muted">No climbs.</p>`;
+  };
+  show(`<span class="chip">Winter break · back on ${esc(niceDate(b.until).replace(/^\w+ /, ""))}</span>
+    <h1>${esc(b.title || "Semester")} final standings</h1>
+    <p class="muted">${b.days.length} game days (${esc(rangeLine(b))}), ${b.climbs.toLocaleString("en-US")} climbs by ${b.players.length} climbers. Metres add up over every climb.</p>
+    ${mine ? `<div class="total"><span class="sub">${esc(mine.n)} · ${esc(short(mine.s))} ${esc(mine.k)}</span><span class="big">#${mine.r} <small style="font-size:.45em">of ${b.players.length}</small></span>
+      <span class="sub">${fmtM(mine.m)} in ${mine.d} climb${mine.d > 1 ? "s" : ""}${mine.e ? ` · ${mine.e} Eagle${mine.e > 1 ? "s" : ""}` : ""} · best day ${fmtM(mine.b)}</span></div>` : ""}
+    <h2>Top climbers</h2>
+    <ol class="board">${b.players.slice(0, 10).map(p => row(p.r, esc(p.n), `${multi ? esc(short(p.s)) + " " : ""}${esc(p.k)} · ${p.d} climb${p.d > 1 ? "s" : ""}${p.e ? ` · ${p.e} 🦅` : ""}`, fmtM(p.m), mine === p ? "me" : "")).join("")}</ol>
+    <h2>Classes</h2>
+    ${multi ? `<div class="tabs" id="tabs">${schools.filter(x => b.classes.some(c => c.s === x.id)).map(x => `<button data-s="${esc(x.id)}" class="${x.id === mySchool ? "on" : ""}">${esc(x.short || x.name)}</button>`).join("")}</div>` : ""}
+    <div id="cls">${classList(mySchool)}</div>
+    <p class="muted" style="margin-top:-6px">Each day, a class's average height is added to its total.</p>
+    ${multi && b.schools.length > 1 ? `<h2>School vs school</h2><ol class="board">${b.schools.map((x, i) => row(i + 1, esc(short(x.s)), `${x.n} climbs${x.w ? ` · ${x.w} day win${x.w > 1 ? "s" : ""}` : ""}`, fmtM(x.avg))).join("")}</ol>
+      <p class="muted" style="margin-top:-6px">Average height of all climbs.</p>` : ""}
+    <section class="teaser">
+      <span class="chip coral">Coming ${esc(niceDate(b.until).replace(/^\w+ /, ""))}</span>
+      <h2>RP Summit is getting a big update</h2>
+      <p>${left ? `<b>${left}</b> day${left > 1 ? "s" : ""} to go. ` : ""}A new semester, new subjects – and a lot more to climb for:</p>
+      <ul>${TEASER.map(([i, t, d]) => `<li><span class="ico">${i}</span><span><b>${esc(t)}</b>${esc(d)}</span></li>`).join("")}</ul>
+      <p class="muted">Everyone starts the new season at 0 m. Rest well and come back ready to climb!</p>
+    </section>
+    ${back ? `<button class="link" id="bk">Back to my results</button>` : ""}`);
+  document.querySelectorAll("#tabs [data-s]").forEach(btn => btn.onclick = () => {
+    document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("on", x === btn));
+    document.getElementById("cls").innerHTML = classList(btn.dataset.s);
+  });
+  const bk = document.getElementById("bk"); if (bk) bk.onclick = () => results(loadLocal());
 }
 
 // How everyone's heights spread out, with "you" marked: a little mountain of bars.
